@@ -9,6 +9,7 @@ use App\Filament\Resources\Tutorials\Pages\ListTutorials;
 use App\Models\Article;
 use App\Models\Category;
 use App\Models\Post;
+use App\Models\Tag;
 use App\Models\Tutorial;
 use App\Models\User;
 use App\Support\Images\CoverImageOptimizer;
@@ -37,6 +38,8 @@ beforeEach(function () {
         'RestoreAny:Post',
         'Replicate:Post',
         'Reorder:Post',
+        'Create:Category',
+        'Create:Tag',
     ];
 
     foreach ($permissions as $permission) {
@@ -407,3 +410,102 @@ test('user without create permission cannot open post creation pages', function 
     'articles' => CreateArticle::class,
     'tutorials' => CreateTutorial::class,
 ]);
+
+test('admin can create a category while filling the article form', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+
+    $this->actingAs($admin);
+
+    $form = Livewire::test(CreateArticle::class)
+        ->callFormComponentAction('category_id', 'createOption', data: [
+            'name' => 'Tecnología',
+            'slug' => 'tecnologia',
+            'description' => 'Noticias y análisis de tecnología.',
+        ])
+        ->assertHasNoFormErrors();
+
+    $category = Category::query()->where('slug', 'tecnologia')->firstOrFail();
+
+    $form->assertFormSet(['category_id' => $category->id]);
+
+    assertDatabaseHas(Category::class, [
+        'id' => $category->id,
+        'name' => 'Tecnología',
+        'description' => 'Noticias y análisis de tecnología.',
+    ]);
+});
+
+test('admin can create a tag while filling a post form', function (string $page) {
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+
+    $this->actingAs($admin);
+
+    $form = Livewire::test($page)
+        ->callFormComponentAction('tags', 'createOption', data: [
+            'name' => 'Laravel',
+            'slug' => 'laravel',
+        ])
+        ->assertHasNoFormErrors();
+
+    $tag = Tag::query()->where('slug', 'laravel')->firstOrFail();
+
+    $form->assertFormSet(['tags' => [$tag->id]]);
+
+    assertDatabaseHas(Tag::class, [
+        'id' => $tag->id,
+        'name' => 'Laravel',
+    ]);
+})->with([
+    'articles' => CreateArticle::class,
+    'tutorials' => CreateTutorial::class,
+]);
+
+test('taxonomy creation actions are hidden without the corresponding permission', function (string $page, string $component) {
+    $tutor = User::factory()->create();
+    $tutor->assignRole('tutor');
+
+    $this->actingAs($tutor);
+
+    Livewire::test($page)
+        ->assertFormComponentActionHidden($component, 'createOption');
+})->with([
+    'article categories' => [CreateArticle::class, 'category_id'],
+    'article tags' => [CreateArticle::class, 'tags'],
+    'tutorial tags' => [CreateTutorial::class, 'tags'],
+]);
+
+test('inline category creation validates duplicate slugs', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+    Category::factory()->create(['slug' => 'tecnologia']);
+
+    $this->actingAs($admin);
+
+    Livewire::test(CreateArticle::class)
+        ->callFormComponentAction('category_id', 'createOption', data: [
+            'name' => 'Otra categoría',
+            'slug' => 'tecnologia',
+        ])
+        ->assertHasFormErrors(['slug' => 'unique']);
+
+    expect(Category::query()->where('slug', 'tecnologia')->count())->toBe(1);
+});
+
+test('inline tag creation validates duplicate slugs', function () {
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+    Tag::factory()->create(['slug' => 'laravel']);
+
+    $this->actingAs($admin);
+
+    Livewire::test(CreateArticle::class)
+        ->callFormComponentAction('tags', 'createOption', data: [
+            'name' => 'Otra etiqueta',
+            'slug' => 'laravel',
+        ])
+        ->assertHasFormErrors(['slug' => 'unique']);
+
+    expect(Tag::query()->where('slug', 'laravel')->count())->toBe(1);
+});
