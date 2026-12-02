@@ -97,7 +97,14 @@ class User extends Authenticatable implements FilamentUser
     public function completedLessons(): BelongsToMany
     {
         return $this->belongsToMany(Lesson::class, 'lesson_user')
-            ->withPivot('completed_at')
+            ->withPivot(['completed', 'completed_at']);
+    }
+
+    // Relación: Cursos en los que el usuario está inscripto
+    public function enrolledCourses(): BelongsToMany
+    {
+        return $this->belongsToMany(Course::class)
+            ->withPivot(['enrolled_at', 'completed_at'])
             ->withTimestamps();
     }
 

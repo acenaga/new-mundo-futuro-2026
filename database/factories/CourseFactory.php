@@ -38,7 +38,9 @@ class CourseFactory extends Factory
             'description' => fake()->paragraph(3),
             'image_path' => null,
             'status' => 'published',
+            'level' => 'beginner',
             'is_premium' => false,
+            'is_featured' => false,
         ];
     }
 
@@ -46,6 +48,13 @@ class CourseFactory extends Factory
     {
         return $this->state(fn (array $attributes) => [
             'status' => 'published',
+        ]);
+    }
+
+    public function featured(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'is_featured' => true,
         ]);
     }
 
