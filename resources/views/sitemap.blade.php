@@ -25,6 +25,21 @@
         <priority>0.9</priority>
     </url>
 
+    <url>
+        <loc>{{ route('cursos') }}</loc>
+        <changefreq>weekly</changefreq>
+        <priority>0.9</priority>
+    </url>
+
+    @foreach ($courses as $course)
+        <url>
+            <loc>{{ route('cursos.show', $course) }}</loc>
+            <lastmod>{{ $course->updated_at->toAtomString() }}</lastmod>
+            <changefreq>monthly</changefreq>
+            <priority>0.7</priority>
+        </url>
+    @endforeach
+
     @foreach ($tutorials as $post)
         <url>
             <loc>{{ route('tutoriales.show', $post) }}</loc>

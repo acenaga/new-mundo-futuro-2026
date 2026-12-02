@@ -81,7 +81,7 @@
                     Cursos Destacados
                 </h2>
             </div>
-            <a href="#" class="hidden text-xs font-semibold uppercase tracking-widest transition-colors sm:block"
+            <a href="{{ route('cursos') }}" class="hidden text-xs font-semibold uppercase tracking-widest transition-colors sm:block"
                 :class="isDark ? 'text-[#9999b3] hover:text-[#f4bf27]' : 'text-[#4a4a6a] hover:text-[#110090]'">
                 VER CATÁLOGO COMPLETO ↗
             </a>
@@ -98,14 +98,21 @@
                     </div>
                     <div class="relative z-10 flex flex-col gap-3">
                         <div class="flex flex-wrap gap-2">
-                            <span
-                                class="font-display rounded-md bg-[#f4bf27] px-2 py-0.5 text-xs font-bold text-[#342600]">
-                                BEST SELLER
-                            </span>
+                            @if ($featured->is_featured)
+                                <span
+                                    class="font-display rounded-md bg-[#f4bf27] px-2 py-0.5 text-xs font-bold text-[#342600]">
+                                    DESTACADO
+                                </span>
+                            @endif
                             <span class="font-display rounded-md px-2 py-0.5 text-xs font-bold"
                                 :class="isDark ? 'bg-[#3b2068] text-[#d3bbff]' : 'bg-[#e8e8ff] text-[#110090]'">
-                                AVANZADO
+                                {{ Str::upper($featured->level->label()) }}
                             </span>
+                            @if ($featured->is_premium)
+                                <span class="font-display rounded-md bg-[#3b2068]/10 px-2 py-0.5 text-xs font-bold text-[#5b3d99] dark:bg-[#3b2068] dark:text-[#d3bbff]">
+                                    PREMIUM
+                                </span>
+                            @endif
                         </div>
                         <h3 class="font-display text-xl font-bold leading-tight lg:text-2xl"
                             :class="isDark ? 'text-[#e2e2f0]' : 'text-[#12121d]'">
@@ -117,10 +124,11 @@
                         <div class="flex items-center justify-between pt-2">
                             <span class="font-display text-xs font-medium uppercase tracking-widest"
                                 :class="isDark ? 'text-[#9999b3]' : 'text-[#4a4a6a]'">
-                                Acceso Libre
+                                {{ $featured->is_premium ? 'Premium' : 'Acceso Libre' }} · {{ $featured->durationLabel() }}
                             </span>
-                            <a href="#"
-                                class="flex h-10 w-10 items-center justify-center rounded-lg bg-[#f4bf27] text-[#342600] transition-all hover:brightness-110">
+                            <a href="{{ route('cursos.show', $featured) }}"
+                                class="flex h-10 w-10 items-center justify-center rounded-lg bg-[#f4bf27] text-[#342600] transition-all hover:brightness-110"
+                                aria-label="Ver {{ $featured->title }}">
                                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2"
                                     stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round"
@@ -142,9 +150,9 @@
                             <div class="flex items-center justify-between">
                                 <span class="font-display text-sm font-semibold"
                                     :class="isDark ? 'text-[#c1c1ff]' : 'text-[#110090]'">
-                                    Acceso Libre
+                                    {{ $course->is_premium ? 'Premium' : 'Acceso Libre' }}
                                 </span>
-                                <a href="#"
+                                <a href="{{ route('cursos.show', $course) }}"
                                     class="font-display text-xs font-semibold uppercase tracking-widest transition-colors"
                                     :class="isDark ? 'text-[#9999b3] hover:text-[#f4bf27]' :
                                         'text-[#4a4a6a] hover:text-[#110090]'">
