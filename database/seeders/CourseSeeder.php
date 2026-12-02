@@ -76,7 +76,7 @@ class CourseSeeder extends Seeder
         foreach ($courses as $data) {
             $slug = Str::slug($data['title']);
 
-            $course = Course::firstOrCreate(
+            $course = Course::updateOrCreate(
                 ['slug' => $slug],
                 [
                     'user_id' => $teacher->id,
