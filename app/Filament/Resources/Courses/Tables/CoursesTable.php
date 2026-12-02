@@ -26,8 +26,17 @@ class CoursesTable
                     ->searchable(),
                 ImageColumn::make('image_path'),
                 TextColumn::make('status')
+                    ->badge()
                     ->searchable(),
+                TextColumn::make('level')
+                    ->label('Nivel')
+                    ->badge()
+                    ->searchable(),
+                IconColumn::make('is_featured')
+                    ->label('Destacado')
+                    ->boolean(),
                 IconColumn::make('is_premium')
+                    ->label('Premium')
                     ->boolean(),
                 TextColumn::make('created_at')
                     ->dateTime()

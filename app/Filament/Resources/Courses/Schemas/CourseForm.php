@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Courses\Schemas;
 
+use App\Enums\CourseLevel;
 use App\Enums\CourseStatus;
 use App\Filament\RichEditor\Plugins\YouTubeEmbedRichContentPlugin;
 use App\Rules\OnlyYouTubeEmbeds;
@@ -55,8 +56,16 @@ class CourseForm
                     ->options(CourseStatus::class)
                     ->default(CourseStatus::Draft)
                     ->required(),
-                Toggle::make('is_premium')
+                Select::make('level')
+                    ->label('Nivel')
+                    ->options(CourseLevel::class)
+                    ->default(CourseLevel::Beginner)
                     ->required(),
+                Toggle::make('is_premium')
+                    ->label('Premium')
+                    ->required(),
+                Toggle::make('is_featured')
+                    ->label('Destacado'),
             ]);
     }
 }

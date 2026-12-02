@@ -22,9 +22,20 @@ class CourseInfolist
                     ->columnSpanFull(),
                 ImageEntry::make('image_path')
                     ->placeholder('-'),
-                TextEntry::make('status'),
+                TextEntry::make('status')
+                    ->badge(),
+                TextEntry::make('level')
+                    ->label('Nivel')
+                    ->badge(),
                 IconEntry::make('is_premium')
+                    ->label('Premium')
                     ->boolean(),
+                IconEntry::make('is_featured')
+                    ->label('Destacado')
+                    ->boolean(),
+                TextEntry::make('lessons_count')
+                    ->label('Lecciones')
+                    ->state(fn ($record): int => $record->lessons()->count()),
                 TextEntry::make('created_at')
                     ->dateTime()
                     ->placeholder('-'),
