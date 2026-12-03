@@ -6,17 +6,19 @@ Plataforma educativa de próxima generación enfocada en desarrollo web avanzado
 
 | Tecnología | Versión |
 |---|---|
-| PHP | 8.4 |
-| Laravel | 13 |
+| PHP | 8.5 |
+| Laravel | 13.44 |
 | Livewire | 4 |
 | Flux UI | 2 |
-| Filament | 5 |
+| Filament | 5.12 |
 | Tailwind CSS | 4 |
-| Vite | latest |
+| Laravel AI | 1.4 |
+| Pest | 4 |
+| Vite | 7 |
 
 ## Requisitos
 
-- PHP 8.4+
+- PHP 8.5+
 - Node.js 20+
 - Laravel Herd (o servidor local compatible)
 - Base de datos compatible (MySQL / SQLite)
@@ -294,7 +296,12 @@ Sitemap: https://mundofuturo.com/sitemap.xml
 | GET | `/publicaciones/{slug}` | `publicaciones.show` | Detalle de una publicación |
 | GET | `/tutoriales` | `tutoriales` | Solo tutoriales |
 | GET | `/tutoriales/{slug}` | `tutoriales.show` | Detalle de un tutorial |
+| GET | `/recursos` | `recursos` | Directorio de recursos para desarrolladores |
+| GET | `/recursos/{slug}` | `recursos.show` | Detalle de un recurso |
 | GET | `/sitemap.xml` | `sitemap` | Sitemap XML dinámico |
+| GET | `/dashboard` | `dashboard` | Panel del usuario autenticado (auth + verified) |
+
+Las rutas `/settings` (perfil, contraseña, apariencia, 2FA) se registran desde `routes/settings.php`.
 
 ### Parámetros de filtro
 
@@ -306,25 +313,85 @@ Sitemap: https://mundofuturo.com/sitemap.xml
 **`/tutoriales`**
 - `?tag=<slug>` — filtra por etiqueta
 
+**`/recursos`**
+- `?categoria=<slug>` — filtra por categoría de recurso
+- `?tecnologia=<slug>` — filtra por tecnología
+- `?modalidad=free|freemium` — filtra por modalidad de precio
+- `?sin_tarjeta=1` — solo recursos sin tarjeta requerida
+- `?q=<texto>` — búsqueda por nombre o resumen
+- Todos los filtros son combinables.
+
 ---
 
 ## Modelos principales
 
-### `Post`
+### `Post` (`Article` / `Tutorial`)
+
+`Post` es el modelo base y usa **Single Table Inheritance** sobre la tabla `posts`: al hidratar, `newFromBuilder()` resuelve `App\Models\Article` para `type=article` y `App\Models\Tutorial` para `type=tutorial`. Ambos comparten tabla, relaciones y reglas de publicación.
 
 | Campo | Tipo | Descripción |
 |---|---|---|
 | `user_id` | FK | Autor |
-| `category_id` | FK | Categoría |
+| `category_id` | FK nullable | Categoría (un tutorial siempre queda en `tutoriales`; un artículo no puede usarla) |
+| `type` | `PostType` enum | `article` / `tutorial` |
 | `title` | string | Título |
 | `slug` | string unique | URL amigable |
-| `excerpt` | text | Resumen |
-| `body` | text | Contenido completo |
+| `excerpt` | text nullable | Resumen |
+| `body` | longtext | Contenido completo (RichEditor) |
 | `cover_image_path` | string nullable | Ruta de imagen de portada |
-| `status` | `PostStatus` enum | `draft` / `published` |
-| `published_at` | datetime | Fecha de publicación |
+| `video_url` | string nullable | URL/ID de YouTube (thumbnail y embed derivados) |
+| `source_url`, `source_title`, `source_author`, `source_site`, `source_published_at` | varios | Metadatos de la fuente cuando el artículo se importa desde otra web |
+| `status` | `PostStatus` enum | `draft` / `scheduled` / `published` / `archived` |
+| `published_at` | datetime nullable | Fecha de publicación |
+| `allow_comments` | boolean | Habilita comentarios (por defecto `true`) |
 
-Relaciones: `author` (User), `category` (Category), `tags` (BelongsToMany), `comments` (MorphMany).
+Reglas del modelo al guardar:
+- Un tutorial fuerza `type=tutorial` y la categoría `tutoriales`; un artículo no puede usar esa categoría.
+- Un post `published` sin fecha recibe `now()`.
+- Un post `scheduled` exige fecha futura y alineada a `:00` o `:30` (validado también por `ScheduledAtHalfHour`).
+- La transición a publicado dispara `PostPublished` y encola la autopublicación social.
+
+Relaciones: `author` (User), `category` (Category), `tags` (BelongsToMany), `comments` (MorphMany), `socialPosts` (HasMany).
+
+### `DeveloperResource`
+
+Directorio de herramientas y servicios para desarrolladores.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `user_id` | FK | Autor/editor |
+| `developer_resource_category_id` | FK | Categoría del recurso |
+| `name`, `slug`, `external_url` | string | Identidad y web oficial |
+| `summary` | string(500) | Resumen |
+| `why_use_it`, `when_not_to_use_it` | text | Recomendaciones editoriales |
+| `pricing` | `DeveloperResourcePricing` enum | `free` / `freemium` |
+| `free_tier_details` | text | Detalle del plan gratuito |
+| `no_card_required` | boolean | No requiere tarjeta |
+| `logo_path` | string nullable | Logo |
+| `is_featured` | boolean | Destacado en el directorio |
+| `status` | `DeveloperResourceStatus` enum | `draft` / `published` / `archived` |
+| `last_verified_at` | datetime nullable | Última verificación editorial |
+| `published_at` | datetime nullable | Fecha de publicación |
+
+Reglas: solo se muestran los `published` con fecha pasada. El scope `requiresReview` (y el accessor `is_stale`) marca como pendientes los recursos sin verificar o con más de **90 días** desde `last_verified_at`. Relaciones: `author`, `category`, `technologies` (BelongsToMany).
+
+### `Course`, `CourseModule`, `Lesson`
+
+Estructura de cursos con módulos y lecciones (gestión en el panel admin; ver "Funcionalidades proyectadas").
+
+- `Course`: `user_id` (profesor), `title`, `slug`, `description`, `image_path`, `status` (`CourseStatus`: draft/published/archived), `is_premium`.
+- `CourseModule`: pertenece a un curso, con `sort_order`.
+- `Lesson`: pertenece a un módulo, con `slug`, `video_url`, `duration_minutes`, `is_free_preview`, `sort_order`.
+- Progreso: pivot `lesson_user` (`completed`, `completed_at`) y relación `User::completedLessons()`.
+
+### Gamificación y comentarios
+
+- `Achievement`: logros/medallas con `points_reward`, asignados por pivot `achievement_user`.
+- `PointTransaction`: ledger de puntos (`amount` con signo, `description`, referencia polimórfica).
+- `User`: expone `current_points`, `current_level`, `achievements()` y `completedLessons()`.
+- `Comment`: polimórfico (`commentable`) sobre posts y cursos, con `is_approved` para moderación.
+
+> La lógica de otorgamiento de logros/puntos y el flujo público de comentarios todavía no están implementados; hoy se administran desde Filament.
 
 ### `Category`
 
@@ -448,9 +515,11 @@ Orden de ejecución en `DatabaseSeeder`:
 
 1. `RoleSeeder`
 2. `CategorySeeder`
-3. `TagSeeder`
-4. `CourseSeeder`
-5. `PostSeeder`
+3. `DeveloperResourceCategorySeeder`
+4. `DeveloperResourceSeeder`
+5. `TagSeeder`
+6. `CourseSeeder`
+7. `PostSeeder`
 
 ---
 
@@ -483,18 +552,26 @@ El archivo principal es `resources/css/app.css` (Tailwind CSS 4).
 
 ## Inteligencia Artificial
 
-El proyecto usa el paquete oficial `laravel/ai` (v0) para integraciones con modelos de lenguaje.
+El proyecto usa el paquete oficial `laravel/ai` **v1.4** para integraciones con modelos de lenguaje (agentes, salida estructurada e imágenes). La configuración vive en `config/ai.php`.
 
 ### Proveedores configurados
 
-| Proveedor | Driver | Variable de entorno | Modelos destacados |
-|---|---|---|---|
-| OpenAI | `openai` | `OPENAI_API_KEY` | gpt-4o, gpt-4-turbo |
-| Gemini | `gemini` | `GEMINI_API_KEY` | gemini-2.0-flash (imágenes) |
-| Kimi (Moonshot) | `openai`* | `KIMI_API_KEY` | kimi-k2.5, kimi-k2.6, moonshot-v1-32k |
-| Groq | `groq` | `GROQ_API_KEY` | llama3, mixtral |
-| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | deepseek-chat |
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | claude-3-5-sonnet |
+| Proveedor | Driver | Variable de entorno |
+|---|---|---|
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Gemini | `gemini` | `GEMINI_API_KEY` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
+| Cohere | `cohere` | `COHERE_API_KEY` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| ElevenLabs | `eleven` | `ELEVENLABS_API_KEY` |
+| Groq | `groq` | `GROQ_API_KEY` |
+| Jina | `jina` | `JINA_API_KEY` |
+| Kimi (Moonshot) | `openai`* | `KIMI_API_KEY` |
+| Mistral | `mistral` | `MISTRAL_API_KEY` |
+| Ollama | `ollama` | `OLLAMA_API_KEY` / `OLLAMA_BASE_URL` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
+| VoyageAI | `voyageai` | `VOYAGEAI_API_KEY` |
+| xAI | `xai` | `XAI_API_KEY` |
 
 _*Kimi usa el driver `openai` apuntando a `https://api.moonshot.ai/v1` — API 100% compatible._
 
@@ -507,6 +584,19 @@ _*Kimi usa el driver `openai` apuntando a `https://api.moonshot.ai/v1` — API 1
 | Audio / Transcripción | `openai` |
 | Embeddings | `openai` |
 | Reranking | `cohere` |
+
+### Agentes de IA
+
+Los agentes viven en `app/Ai/Agents/` y usan Gemini 3.8 Flash con salida estructurada, temperatura 0 y timeout de 90s:
+
+| Agente | Rol |
+|---|---|
+| `ArticleFromUrlAgent` | Reescribe una nota externa en español, con atribución enlazada a la fuente canónica |
+| `ArticleDraftReviewerAgent` | Revisa fidelidad, atribución, copia excesiva, hechos no sustentados y HTML permitido |
+| `DeveloperResourceFromUrlAgent` | Completa un recurso para devs a partir de su web oficial (pricing, free tier, tarjeta) |
+| `DeveloperResourceDraftReviewerAgent` | Valida que cada dato esté sustentado por las páginas oficiales entregadas |
+
+La importación desde URL incluye protección SSRF, descarga acotada del HTML y extracción de imágenes. Las portadas se generan con Gemini (`CoverImageGenerator`), se optimizan a WebP y reciben el branding del sitio (`CoverBranding`).
 
 ### Kimi AI
 
@@ -544,13 +634,28 @@ $response = Ai::provider('kimi')
 
 ---
 
+## Recursos para desarrolladores
+
+Directorio curado de herramientas y servicios (hosting, IA, frontend, backend, testing, etc.) en `/recursos`, con detalle en `/recursos/{slug}`.
+
+- **Catálogo público** con filtros combinables por categoría, tecnología, modalidad (`free` / `freemium`), ausencia de tarjeta y búsqueda de texto.
+- **Ficha** con resumen, por qué usarlo, cuándo no, plan gratuito, tecnologías y enlace oficial.
+- **9 categorías seed** (`ia-ml`, `frontend-ui`, `backend-datos`, `hosting-deploy`, `herramientas-ci`, `apis-automatizacion`, `auth-seguridad`, `testing-observabilidad`, `diseno-productividad`) y tecnologías deduplicadas.
+- **Gestión en Filament**: recursos, categorías y tecnologías (`DeveloperResourceResource`, `DeveloperResourceCategoryResource`, `DeveloperResourceTechnologyResource`).
+- **Completado con IA desde URL**: dado un enlace oficial, el agente extrae datos, un revisor los valida contra las páginas entregadas y el recurso se guarda como borrador (nunca se publica solo).
+- **Verificación editorial**: el scope `requiresReview` y el accessor `is_stale` marcan recursos sin verificar o con más de **90 días** desde `last_verified_at`.
+
+**Tests:** `tests/Feature/DeveloperResourceTest.php`, `tests/Feature/DeveloperResourceImportFromUrlTest.php`.
+
+---
+
 ## Autopublicación en redes sociales
 
 Cada vez que una entrada pasa a **Publicado** (acción manual en Filament, self-heal del modelo o el scheduler `posts:publish-scheduled`), se dispara el evento `PostPublished` y se encola el job `PublishPostToSocialMedia`, que hace fan-out a todas las redes activas en `config/services.php`:
 
 ```php
 'social' => [
-    'networks' => ['discord'], // añade 'facebook', 'instagram', 'threads', 'x' cuando existan
+    'networks' => ['discord', 'x', 'facebook', 'threads', 'instagram'],
 ],
 ```
 
@@ -684,9 +789,23 @@ Formato: caption con extracto truncado a 2.200 chars + URL. La imagen debe estar
 
 ---
 
+## Funcionalidades proyectadas
+
+Estas piezas tienen modelo, migraciones y administración, pero todavía **no tienen flujo público**:
+
+- **Experiencia de cursos y alumnos**: catálogo público, detalle de curso, inscripción, reproductor de lecciones y acceso premium. Hoy `Course`/`CourseModule`/`Lesson` y el progreso (`lesson_user`) solo se gestionan en Filament; la home muestra cursos como teaser y el navbar "Cursos" está deshabilitado.
+- **Gamificación**: otorgamiento de logros y puntos (`Achievement`, `PointTransaction`, `current_points`, `current_level`) sin lógica ni UI todavía.
+- **Comentarios públicos**: `Comment` polimórfico con moderación en el admin (relation managers de Artículos, Tutoriales y Cursos), pero sin formulario ni render en el sitio.
+- **Copy específico por red con IA**: hoy el texto es título + extracto + URL.
+- **Producción de redes Meta**: Facebook/Threads/Instagram requieren app review antes de publicar en producción.
+- **Páginas de footer**: Documentación, Changelog, Política de Privacidad y Contacto están deshabilitadas.
+- **Passkeys**: el paquete está instalado, pero no implementado.
+
+---
+
 ## Convenciones de desarrollo
 
-- **PHP**: PHP 8.4, constructor property promotion, tipos explícitos en todos los métodos.
+- **PHP**: PHP 8.5, constructor property promotion, tipos explícitos en todos los métodos.
 - **Formato**: `vendor/bin/pint --dirty` antes de cada commit.
 - **Controladores**: thin controllers, queries directas sin service layer para operaciones simples.
 - **Vistas**: `x-layouts.public` como wrapper, Alpine.js `isDark` para theming inline, sin JavaScript custom adicional.
