@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Enums\PostType;
+use App\Models\Course;
 use App\Models\DeveloperResource;
 use App\Models\Post;
 use Illuminate\Http\Response;
@@ -22,8 +23,12 @@ class SitemapController extends Controller
             ->latest('updated_at')
             ->get(['slug', 'updated_at']);
 
+        $courses = Course::published()
+            ->latest('updated_at')
+            ->get(['slug', 'updated_at']);
+
         return response()
-            ->view('sitemap', compact('tutorials', 'publicaciones', 'resources'))
+            ->view('sitemap', compact('tutorials', 'publicaciones', 'resources', 'courses'))
             ->header('Content-Type', 'application/xml');
     }
 }

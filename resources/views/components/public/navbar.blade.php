@@ -26,7 +26,7 @@
                     ['label' => 'Publicaciones', 'route' => 'publicaciones', 'disabled' => false],
                     ['label' => 'Tutoriales', 'route' => 'tutoriales', 'disabled' => false],
                     ['label' => 'Recursos', 'route' => 'recursos', 'disabled' => false],
-                    ['label' => 'Cursos', 'route' => null, 'disabled' => true],
+                    ['label' => 'Cursos', 'route' => 'cursos', 'disabled' => false],
                     ['label' => 'Comunidad', 'route' => null, 'disabled' => true],
                 ];
             @endphp

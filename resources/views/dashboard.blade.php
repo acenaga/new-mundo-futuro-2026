@@ -50,6 +50,13 @@
                         >
                             Ver publicaciones
                         </a>
+                        <a
+                            href="{{ route('cursos') }}"
+                            class="font-display inline-flex items-center justify-center rounded-xl border border-[#110090]/10 bg-white/80 px-5 py-3 text-sm font-semibold text-[#12121d] transition hover:border-[#110090]/30 hover:text-[#110090] dark:border-[#3a3a55] dark:bg-[#21212d] dark:text-[#e2e2f0] dark:hover:border-[#f4bf27]/40 dark:hover:text-[#f4bf27]"
+                            wire:navigate
+                        >
+                            Explorar cursos
+                        </a>
                     </div>
                 </div>
 
@@ -86,6 +93,49 @@
                     </div>
                 </div>
             </div>
+        </section>
+
+        <section class="rounded-[1.5rem] border border-[#110090]/10 bg-white/80 p-6 shadow-lg shadow-[#110090]/5 dark:border-[#3a3a55] dark:bg-[#1b1b25]/85">
+            <div class="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                    <p class="font-display text-xs font-semibold uppercase tracking-[0.18em] text-[#110090] dark:text-[#f4bf27]">
+                        Mis cursos
+                    </p>
+                    <h2 class="font-display mt-2 text-2xl font-bold tracking-tight text-[#12121d] dark:text-[#e2e2f0]">
+                        Tu progreso
+                    </h2>
+                </div>
+                <a href="{{ route('cursos') }}" class="font-display text-sm font-semibold text-[#110090] transition hover:text-[#f4bf27] dark:text-[#c1c1ff] dark:hover:text-[#f4bf27]" wire:navigate>
+                    Explorar catálogo →
+                </a>
+            </div>
+
+            @if ($enrolledCourses->isEmpty())
+                <p class="mt-4 text-sm leading-6 text-[#4a4a6a] dark:text-[#9999b3]">
+                    Todavía no estás inscripto en ningún curso. Entrá al catálogo y empezá por uno de los previews gratis.
+                </p>
+            @else
+                <div class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    @foreach ($enrolledCourses as $course)
+                        <a href="{{ route('cursos.show', $course) }}"
+                            class="group rounded-2xl border border-[#110090]/10 bg-[#f4f4fb] p-4 transition hover:-translate-y-0.5 hover:border-[#110090]/30 dark:border-[#3a3a55] dark:bg-[#21212d] dark:hover:border-[#f4bf27]/40"
+                            wire:navigate>
+                            <div class="flex items-start justify-between gap-3">
+                                <h3 class="font-display text-base font-bold leading-tight text-[#12121d] transition group-hover:text-[#110090] dark:text-[#e2e2f0] dark:group-hover:text-[#f4bf27]">
+                                    {{ $course->title }}
+                                </h3>
+                                <span class="shrink-0 text-sm font-bold text-[#110090] dark:text-[#c1c1ff]">{{ $course->progress_percent }}%</span>
+                            </div>
+                            <div class="mt-3 h-2 overflow-hidden rounded-full bg-white dark:bg-[#1b1b25]">
+                                <div class="h-full rounded-full bg-[#110090] dark:bg-[#f4bf27]" style="width: {{ $course->progress_percent }}%"></div>
+                            </div>
+                            <p class="mt-2 text-xs text-[#4a4a6a] dark:text-[#9999b3]">
+                                {{ $course->durationLabel() }} · {{ $course->teacher?->name }}
+                            </p>
+                        </a>
+                    @endforeach
+                </div>
+            @endif
         </section>
 
         <div class="grid gap-4 lg:grid-cols-3">

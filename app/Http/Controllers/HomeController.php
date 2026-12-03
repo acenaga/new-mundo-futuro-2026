@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Enums\CourseStatus;
 use App\Enums\PostType;
 use App\Models\Course;
 use App\Models\Post;
@@ -12,8 +11,9 @@ class HomeController extends Controller
 {
     public function index(): View
     {
-        $featuredCourses = Course::where('status', CourseStatus::Published)
-            ->with('teacher')
+        $featuredCourses = Course::published()
+            ->with(['teacher', 'lessons'])
+            ->orderByDesc('is_featured')
             ->latest()
             ->limit(3)
             ->get();

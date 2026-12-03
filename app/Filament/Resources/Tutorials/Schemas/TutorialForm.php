@@ -6,9 +6,11 @@ use App\Enums\PostStatus;
 use App\Filament\Forms\Components\CoverImageUpload;
 use App\Filament\RichEditor\Plugins\YouTubeEmbedRichContentPlugin;
 use App\Models\Category;
+use App\Models\Tag;
 use App\Rules\OnlyYouTubeEmbeds;
 use App\Rules\ScheduledAtHalfHour;
 use App\Rules\Slug;
+use Filament\Actions\Action;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\RichEditor;
 use Filament\Forms\Components\Select;
@@ -135,6 +137,23 @@ class TutorialForm
                             ->label('Etiquetas')
                             ->relationship('tags', 'name')
                             ->multiple()
+                            ->createOptionForm([
+                                TextInput::make('name')
+                                    ->label('Nombre')
+                                    ->required()
+                                    ->maxLength(255)
+                                    ->live(onBlur: true)
+                                    ->afterStateUpdated(fn ($state, callable $set) => $set('slug', Str::slug($state))),
+                                TextInput::make('slug')
+                                    ->required()
+                                    ->disabled()
+                                    ->dehydrated()
+                                    ->unique(ignoreRecord: true)
+                                    ->maxLength(255),
+                            ])
+                            ->createOptionAction(fn (Action $action): Action => $action->authorize(
+                                fn (): bool => auth()->user()?->can('create', Tag::class) ?? false,
+                            ))
                             ->searchable()
                             ->preload(),
                         CoverImageUpload::make('cover_image_path')
