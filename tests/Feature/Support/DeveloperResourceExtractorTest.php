@@ -1,6 +1,7 @@
 <?php
 
 use App\Support\Sources\DeveloperResourceExtractor;
+use App\Support\Sources\SourceUnavailableException;
 use App\Support\Sources\UrlSafety;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Support\Facades\Http;
@@ -89,4 +90,14 @@ it('resolves query-only and uppercase-scheme research links', function () {
     $source = app(DeveloperResourceExtractor::class)->extract('https://tool.example/product');
 
     expect(array_column($source->pages, 'url'))->toBe(['https://tool.example/product', 'https://tool.example/product?plan=free', 'https://tool.example/docs']);
+});
+
+it('rejects an official page larger than the limit without reading all of it', function () {
+    $pulledBytes = 0;
+    Http::preventStrayRequests();
+    Http::fake(['https://tool.example/huge' => fn () => endlessResponse('text/html', $pulledBytes)]);
+
+    expect(fn () => app(DeveloperResourceExtractor::class)->extract('https://tool.example/huge'))
+        ->toThrow(SourceUnavailableException::class, 'demasiado grande');
+    expect($pulledBytes)->toBeLessThan(2_000_000);
 });

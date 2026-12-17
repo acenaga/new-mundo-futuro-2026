@@ -257,3 +257,16 @@ describe('urls after redirects and relative images', function () {
         expect($source->url)->toBe('https://www.blog.example/post');
     });
 });
+
+it('rejects an article page larger than the limit without reading all of it', function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+    $pulledBytes = 0;
+    Http::preventStrayRequests();
+    Http::fake(['https://blog.example/huge' => fn () => endlessResponse('text/html', $pulledBytes)]);
+
+    expect(fn () => (new WebArticleExtractor)->extract('https://blog.example/huge'))
+        ->toThrow(SourceUnavailableException::class, 'demasiado grande');
+    expect($pulledBytes)->toBeLessThan(WebArticleExtractor::MAX_BYTES + 65_536);
+
+    UrlSafety::resolveUsing(null);
+});

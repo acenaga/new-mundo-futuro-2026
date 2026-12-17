@@ -1,6 +1,7 @@
 <?php
 
 use App\Support\Sources\SourceImageImporter;
+use App\Support\Sources\UrlSafety;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 
@@ -69,4 +70,16 @@ it('returns null when the download fails', function () {
     ]);
 
     expect(app(SourceImageImporter::class)->import('https://example.com/missing.png'))->toBeNull();
+});
+
+it('returns null for an image larger than the limit without reading all of it', function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+    $pulledBytes = 0;
+    Http::preventStrayRequests();
+    Http::fake(['https://images.example/huge.png' => fn () => endlessResponse('image/png', $pulledBytes)]);
+
+    expect(app(SourceImageImporter::class)->import('https://images.example/huge.png'))->toBeNull()
+        ->and($pulledBytes)->toBeLessThan(SourceImageImporter::MAX_BYTES + 65_536);
+
+    UrlSafety::resolveUsing(null);
 });

@@ -51,13 +51,9 @@ class DeveloperResourceExtractor
     /** @return array{url: string, final_url: string, title: ?string, text: string, html: string} */
     private function extractPage(string $url, ?string $requiredHost = null): array
     {
-        ['response' => $response, 'url' => $finalUrl] = $this->http->fetch($url, 'text/html,application/xhtml+xml', $requiredHost);
+        ['response' => $response, 'url' => $finalUrl] = $this->http->fetch($url, 'text/html,application/xhtml+xml', $requiredHost, self::MAX_BODY_BYTES);
         $this->assertHtml($response);
         $html = $response->body();
-
-        if (strlen($html) > self::MAX_BODY_BYTES) {
-            throw SourceUnavailableException::tooLarge();
-        }
 
         [$document, $xpath] = $this->document($html);
         $canonical = $this->canonicalUrl($xpath, $finalUrl, strtolower((string) parse_url($finalUrl, PHP_URL_HOST)));
