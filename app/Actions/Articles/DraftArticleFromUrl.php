@@ -37,6 +37,23 @@ class DraftArticleFromUrl
     public const int TIME_LIMIT = 300;
 
     /**
+     * Seconds kept free at the end of the time limit so the job can store its result.
+     */
+    private const int SAFETY_MARGIN = 10;
+
+    /**
+     * Seconds an image download may take (connect and response timeouts, plus redirects).
+     */
+    private const int IMAGE_TIME_BUDGET = 25;
+
+    /**
+     * Seconds the cover generation may take (provider timeout plus optimisation).
+     */
+    private const int COVER_TIME_BUDGET = 130;
+
+    private CarbonImmutable $deadline;
+
+    /**
      * Build a Spanish article draft from an external URL.
      *
      * The pipeline performs several slow network calls, so the PHP execution time limit
@@ -45,6 +62,7 @@ class DraftArticleFromUrl
     public function __invoke(string $url, bool $importImages = true, bool $generateCover = true, ?callable $advance = null): ArticleDraft
     {
         @set_time_limit(self::TIME_LIMIT);
+        $this->deadline = CarbonImmutable::now()->addSeconds(self::TIME_LIMIT - self::SAFETY_MARGIN);
 
         $source = $this->extractor->extract($url);
         if ($advance !== null) {
@@ -58,7 +76,9 @@ class DraftArticleFromUrl
         try {
             $response = $this->agent->prompt($this->buildPrompt($source, $importImages));
         } catch (AiException $exception) {
-            throw SourceUnavailableException::generationFailed($exception->getMessage());
+            report($exception);
+
+            throw SourceUnavailableException::generationFailed('No se pudo redactar el borrador. Inténtalo de nuevo más tarde.');
         }
 
         $draft = $response->toArray();
@@ -102,6 +122,13 @@ class DraftArticleFromUrl
             if ($advance !== null) {
                 $advance('generating_cover');
             }
+
+            if (! $this->hasTimeFor(self::COVER_TIME_BUDGET)) {
+                $warnings[] = 'No hubo tiempo para generar la imagen de portada. Puedes subir una manualmente.';
+
+                return new ArticleDraft($fields, $warnings);
+            }
+
             try {
                 $fields['cover_image_path'] = $this->covers->generate(
                     $fields['title'],
@@ -158,12 +185,20 @@ class DraftArticleFromUrl
     {
         $imported = [];
         $failed = 0;
+        $skipped = 0;
 
-        $body = preg_replace_callback('/\[\[imagen:(\d+)\]\]/u', function (array $matches) use ($source, &$imported, &$failed): string {
+        $body = preg_replace_callback('/\[\[imagen:(\d+)\]\]/u', function (array $matches) use ($source, &$imported, &$failed, &$skipped): string {
             $index = (int) $matches[1] - 1;
             $image = $source->images[$index] ?? null;
 
             if ($image === null || isset($imported[$index])) {
+                return '';
+            }
+
+            if (! $this->hasTimeFor(self::IMAGE_TIME_BUDGET)) {
+                $imported[$index] = true;
+                $skipped++;
+
                 return '';
             }
 
@@ -185,7 +220,21 @@ class DraftArticleFromUrl
                 : $failed.' imágenes de la fuente no se pudieron descargar y se omitieron.';
         }
 
+        if ($skipped > 0) {
+            $warnings[] = $skipped === 1
+                ? 'Una imagen de la fuente se omitió por falta de tiempo.'
+                : $skipped.' imágenes de la fuente se omitieron por falta de tiempo.';
+        }
+
         return $this->removeEmptyParagraphs($body);
+    }
+
+    /**
+     * Whether the step can still finish before the pipeline deadline.
+     */
+    private function hasTimeFor(int $seconds): bool
+    {
+        return CarbonImmutable::now()->addSeconds($seconds)->lessThanOrEqualTo($this->deadline);
     }
 
     private function removeImageTokens(string $body): string
@@ -256,7 +305,7 @@ class DraftArticleFromUrl
             throw SourceUnavailableException::generationFailed('El agente no generó un titular de portada válido.');
         }
 
-        $hasAttribution = preg_match('/<a\s+[^>]*href="'.preg_quote(e($source->url), '/').'"/i', $body) === 1;
+        $hasAttribution = preg_match('/<a\s+[^>]*href="'.preg_quote(e(rtrim($source->url, '/')), '/').'\/?"/i', $body) === 1;
 
         if (! $hasAttribution) {
             throw SourceUnavailableException::generationFailed('El borrador no enlaza a la fuente original.');

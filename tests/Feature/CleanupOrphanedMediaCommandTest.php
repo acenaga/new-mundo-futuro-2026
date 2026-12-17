@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Course;
+use App\Models\Lesson;
 use App\Models\Post;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -99,4 +100,48 @@ test('it reports zero when no orphans exist', function () {
     $this->artisan('media:cleanup-orphans')
         ->expectsOutput('0 adjuntos huérfanos eliminados.')
         ->assertExitCode(0);
+});
+
+test('it deletes imported and generated images older than a week that no content references', function () {
+    $disk = Storage::disk('public');
+    foreach (['post-images/orphan.webp', 'post-images/in-body.webp', 'covers/orphan.webp', 'covers/cover.webp', 'post-images/in-lesson.webp', 'post-images/in-course.webp'] as $path) {
+        $disk->put($path, 'image');
+    }
+    Post::factory()->create(['body' => '<p><img src="/storage/post-images/in-body.webp" alt=""></p>', 'cover_image_path' => 'covers/cover.webp']);
+    Lesson::factory()->create(['description' => '<p><img src="/storage/post-images/in-lesson.webp" alt=""></p>']);
+    Course::factory()->create(['description' => '<p><img src="/storage/post-images/in-course.webp" alt=""></p>']);
+    $this->travel(8)->days();
+
+    $this->artisan('media:cleanup-orphans')
+        ->expectsOutputToContain('2 imágenes importadas o generadas huérfanas eliminadas')
+        ->assertExitCode(0);
+
+    expect($disk->exists('post-images/orphan.webp'))->toBeFalse()
+        ->and($disk->exists('covers/orphan.webp'))->toBeFalse()
+        ->and($disk->exists('post-images/in-body.webp'))->toBeTrue()
+        ->and($disk->exists('covers/cover.webp'))->toBeTrue()
+        ->and($disk->exists('post-images/in-lesson.webp'))->toBeTrue()
+        ->and($disk->exists('post-images/in-course.webp'))->toBeTrue();
+});
+
+test('it keeps unreferenced imported images younger than a week because a draft may still use them', function () {
+    Storage::disk('public')->put('post-images/fresh.webp', 'image');
+    $this->travel(6)->days();
+
+    $this->artisan('media:cleanup-orphans')
+        ->expectsOutputToContain('0 imágenes importadas o generadas huérfanas eliminadas')
+        ->assertExitCode(0);
+
+    expect(Storage::disk('public')->exists('post-images/fresh.webp'))->toBeTrue();
+});
+
+test('dry run reports orphaned imported images without deleting them', function () {
+    Storage::disk('public')->put('covers/orphan.webp', 'image');
+    $this->travel(8)->days();
+
+    $this->artisan('media:cleanup-orphans', ['--dry-run' => true])
+        ->expectsOutputToContain('1 imágenes importadas o generadas huérfanas encontradas')
+        ->assertExitCode(0);
+
+    expect(Storage::disk('public')->exists('covers/orphan.webp'))->toBeTrue();
 });

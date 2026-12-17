@@ -37,7 +37,7 @@ class WebArticleExtractor
 
         UrlSafety::assertAllowed($url);
 
-        $response = $this->http->get($url, 'text/html,application/xhtml+xml');
+        ['response' => $response, 'url' => $url] = $this->http->fetch($url, 'text/html,application/xhtml+xml');
 
         if ($response->failed()) {
             throw SourceUnavailableException::unreachable('Código de respuesta: '.$response->status().'.');
@@ -75,7 +75,7 @@ class WebArticleExtractor
 
         $jsonLd = $this->jsonLdArticle($xpath);
 
-        $canonical = $this->attribute($xpath, '//link[@rel="canonical"]', 'href');
+        $canonical = $this->sameSiteCanonical($this->attribute($xpath, '//link[@rel="canonical"]', 'href'), $url);
         $title = $this->meta($xpath, 'og:title') ?? $jsonLd['headline'] ?? $this->text($xpath, '//title');
         $author = $this->personName($jsonLd['author'] ?? null)
             ?? $this->nameOrNull($this->meta($xpath, 'author'))
@@ -98,7 +98,7 @@ class WebArticleExtractor
             }
         }
 
-        $images = $this->images($xpath, $root, $canonical && $this->isAbsoluteHttpUrl($canonical) ? $canonical : $url);
+        $images = $this->images($xpath, $root, $url);
 
         $text = $this->normalizeText($this->toText($root));
 
@@ -107,7 +107,7 @@ class WebArticleExtractor
         }
 
         return new ExtractedSource(
-            url: $this->isAbsoluteHttpUrl($canonical) ? $canonical : $url,
+            url: $canonical ?? $url,
             title: $this->clean($title),
             author: $this->clean($author),
             site: $this->clean($site),
@@ -131,17 +131,7 @@ class WebArticleExtractor
                 continue;
             }
 
-            $src = trim($node->getAttribute('src'));
-
-            foreach (['data-src', 'data-lazy-src', 'data-original'] as $lazyAttribute) {
-                if ($src === '' || Str::startsWith($src, 'data:')) {
-                    $src = trim($node->getAttribute($lazyAttribute));
-                }
-            }
-
-            if ($src === '' && $node->hasAttribute('srcset')) {
-                $src = trim(Str::before(trim($node->getAttribute('srcset')), ' '));
-            }
+            $src = $this->imageSource($node);
 
             if ($src === '' || Str::startsWith($src, 'data:')) {
                 continue;
@@ -174,31 +164,78 @@ class WebArticleExtractor
         return array_values($images);
     }
 
-    private function absoluteUrl(string $src, string $baseUrl): ?string
+    /**
+     * Pick the real image URL: a lazy-loading source wins over the placeholder in src,
+     * and the largest srcset candidate is used when there is no src.
+     */
+    private function imageSource(\DOMElement $node): string
     {
-        if ($this->isAbsoluteHttpUrl($src)) {
-            return $src;
+        foreach (['data-src', 'data-lazy-src', 'data-original'] as $lazyAttribute) {
+            $lazySource = trim($node->getAttribute($lazyAttribute));
+
+            if ($lazySource !== '' && ! Str::startsWith($lazySource, 'data:')) {
+                return $lazySource;
+            }
         }
 
+        $src = trim($node->getAttribute('src'));
+
+        if (($src === '' || Str::startsWith($src, 'data:')) && $node->hasAttribute('srcset')) {
+            return $this->largestSrcsetCandidate($node->getAttribute('srcset')) ?? $src;
+        }
+
+        return $src;
+    }
+
+    private function largestSrcsetCandidate(string $srcset): ?string
+    {
+        $largest = null;
+        $largestSize = -1.0;
+
+        // Candidates are separated by a comma and whitespace; a bare comma can be part of a CDN URL.
+        foreach (preg_split('/,\s+/', trim($srcset)) ?: [] as $candidate) {
+            $parts = preg_split('/\s+/', trim($candidate)) ?: [];
+            $url = $parts[0] ?? '';
+
+            if ($url === '' || Str::startsWith($url, 'data:')) {
+                continue;
+            }
+
+            $size = (float) rtrim($parts[1] ?? '1x', 'wx');
+
+            if ($size > $largestSize) {
+                $largest = $url;
+                $largestSize = $size;
+            }
+        }
+
+        return $largest;
+    }
+
+    /**
+     * Accept the canonical URL only when it points to the same site as the page,
+     * ignoring a leading "www.", so a page cannot attribute itself to another domain.
+     */
+    private function sameSiteCanonical(?string $canonical, string $pageUrl): ?string
+    {
+        if ($canonical === null || ! $this->isAbsoluteHttpUrl($canonical)) {
+            return null;
+        }
+
+        $site = fn (string $url): string => (string) preg_replace('/^www\./', '', strtolower((string) parse_url($url, PHP_URL_HOST)));
+
+        return $site($canonical) === $site($pageUrl) ? $canonical : null;
+    }
+
+    private function absoluteUrl(string $src, string $baseUrl): ?string
+    {
         $base = parse_url($baseUrl);
 
         if (! is_array($base) || empty($base['scheme']) || empty($base['host'])) {
             return null;
         }
 
-        $origin = $base['scheme'].'://'.$base['host'].(isset($base['port']) ? ':'.$base['port'] : '');
-
-        if (Str::startsWith($src, '//')) {
-            return $base['scheme'].':'.$src;
-        }
-
-        if (Str::startsWith($src, '/')) {
-            return $origin.$src;
-        }
-
-        $directory = rtrim(dirname($base['path'] ?? '/'), '/');
-
-        return $origin.$directory.'/'.$src;
+        return SafeExternalHttpClient::absoluteUrl($src, $baseUrl);
     }
 
     /**

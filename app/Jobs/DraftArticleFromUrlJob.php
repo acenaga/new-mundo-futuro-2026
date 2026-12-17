@@ -42,8 +42,15 @@ class DraftArticleFromUrlJob implements ShouldBeUnique, ShouldQueue
                 $store->advance($this->draftKey, $stage, $context);
             });
         } catch (SourceUnavailableException $exception) {
+            $failedStage = $store->get($this->draftKey)['stage'] ?? 'unknown';
             $store->fail($this->draftKey, $exception->getMessage());
-            Log::warning('article_draft_failed', ['draft_key' => $this->draftKey, 'stage' => $store->get($this->draftKey)['stage'] ?? 'unknown', 'exception' => $exception::class]);
+            Log::warning('article_draft_failed', [
+                'draft_key' => $this->draftKey,
+                'stage' => $failedStage,
+                'host' => parse_url($this->url, PHP_URL_HOST),
+                'exception' => $exception::class,
+                'reason' => $exception->getMessage(),
+            ]);
 
             return;
         }

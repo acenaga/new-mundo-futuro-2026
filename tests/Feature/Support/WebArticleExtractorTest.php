@@ -1,6 +1,7 @@
 <?php
 
 use App\Support\Sources\SourceUnavailableException;
+use App\Support\Sources\UrlSafety;
 use App\Support\Sources\WebArticleExtractor;
 use Illuminate\Support\Facades\Http;
 
@@ -179,4 +180,80 @@ it('rejects redirects to internal destinations without requesting them', functio
     }
 
     $this->fail('Expected SourceUnavailableException to be thrown.');
+});
+
+function articleWithBody(string $images, string $head = ''): string
+{
+    $paragraphs = str_repeat('<p>Vite+ is a single CLI called vp that wraps Vite, Rolldown and Vitest into one toolchain.</p>', 6);
+
+    return "<html><head><title>Post</title>{$head}</head><body><article>{$images}{$paragraphs}</article></body></html>";
+}
+
+describe('urls after redirects and relative images', function () {
+    beforeEach(function () {
+        UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+        Http::preventStrayRequests();
+    });
+
+    afterEach(function () {
+        UrlSafety::resolveUsing(null);
+    });
+
+    it('uses the url that answered after redirects as source and image base', function () {
+        Http::fake([
+            'https://short.example/abc' => Http::response('', 301, ['Location' => 'https://blog.example/posts/vite-plus/']),
+            'https://blog.example/posts/vite-plus/' => Http::response(articleWithBody('<img src="cover.png" alt="Cover">'), 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $source = (new WebArticleExtractor)->extract('https://short.example/abc');
+
+        expect($source->url)->toBe('https://blog.example/posts/vite-plus/')
+            ->and($source->images[0]->url)->toBe('https://blog.example/posts/vite-plus/cover.png');
+    });
+
+    it('resolves query-only image urls against the page path', function () {
+        Http::fake([
+            'https://blog.example/posts/vite-plus' => Http::response(articleWithBody('<img src="?image=cover" alt="Cover">'), 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $source = (new WebArticleExtractor)->extract('https://blog.example/posts/vite-plus');
+
+        expect($source->images[0]->url)->toBe('https://blog.example/posts/vite-plus?image=cover');
+    });
+
+    it('prefers the largest srcset candidate and the lazy source over a placeholder', function () {
+        Http::fake([
+            'https://blog.example/post' => Http::response(articleWithBody(
+                '<img srcset="/c/w_320,h_200/small.png 320w, /c/w_1200,h_750/large.png 1200w, /c/w_640,h_400/medium.png 640w" alt="Responsive">'
+                .'<img src="/placeholder.png" data-src="/real.png" alt="Lazy">',
+            ), 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $source = (new WebArticleExtractor)->extract('https://blog.example/post');
+
+        expect(array_map(fn ($image) => $image->url, $source->images))->toBe([
+            'https://blog.example/c/w_1200,h_750/large.png',
+            'https://blog.example/real.png',
+        ]);
+    });
+
+    it('ignores a canonical url on another host', function () {
+        Http::fake([
+            'https://blog.example/post' => Http::response(articleWithBody('', '<link rel="canonical" href="https://other.example/post">'), 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $source = (new WebArticleExtractor)->extract('https://blog.example/post');
+
+        expect($source->url)->toBe('https://blog.example/post');
+    });
+
+    it('keeps a canonical url on the same site', function () {
+        Http::fake([
+            'https://blog.example/post?utm_source=feed' => Http::response(articleWithBody('', '<link rel="canonical" href="https://www.blog.example/post">'), 200, ['Content-Type' => 'text/html']),
+        ]);
+
+        $source = (new WebArticleExtractor)->extract('https://blog.example/post?utm_source=feed');
+
+        expect($source->url)->toBe('https://www.blog.example/post');
+    });
 });

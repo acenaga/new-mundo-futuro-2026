@@ -10,9 +10,13 @@ use App\Models\Category;
 use App\Models\User;
 use App\Support\Sources\ArticleDraft;
 use App\Support\Sources\ArticleDraftStore;
+use App\Support\Sources\SourceImageImporter;
+use App\Support\Sources\UrlSafety;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Laravel\Ai\Exceptions\AiException;
 use Laravel\Ai\Image;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
@@ -389,4 +393,77 @@ it('persists the source fields when the article is created', function () {
     ]);
 
     expect(Article::where('slug', 'articulo-con-fuente')->first()->hasSource())->toBeTrue();
+});
+
+describe('draft job resilience', function () {
+    afterEach(function () {
+        UrlSafety::resolveUsing(null);
+    });
+
+    it('logs the stage where the draft failed, its host and the reason', function () {
+        ArticleFromUrlAgent::fake()->preventStrayPrompts();
+        Log::spy();
+
+        runDraftJob(url: 'https://example.com/down');
+
+        Log::shouldHaveReceived('warning')->once()->with('article_draft_failed', Mockery::on(fn (array $context): bool => $context['stage'] === 'extracting'
+            && $context['host'] === 'example.com'
+            && str_contains($context['reason'], 'No se pudo descargar la página')));
+    });
+
+    it('hides provider error details from the editor', function () {
+        ArticleFromUrlAgent::fake([fn () => throw new AiException('Gemini 500: internal quota project-123')]);
+
+        [, $draft] = runDraftJob(importImages: false, generateCover: false);
+
+        expect($draft['status'])->toBe(ArticleDraftStore::STATUS_FAILED)
+            ->and($draft['error'])->toContain('No se pudo redactar el borrador')
+            ->and($draft['error'])->not->toContain('project-123');
+    });
+
+    it('accepts a source link that differs from the source url only by a trailing slash', function () {
+        ArticleFromUrlAgent::fake([fakeDraftResponse([
+            'body_html' => '<p>Según informa <a href="https://laravel-news.com/laravel-starter-kits-vite-plus/">Laravel News</a>, los kits usan <code>vp</code>.</p>',
+        ])]);
+
+        [, $draft] = runDraftJob(importImages: false, generateCover: false);
+
+        expect($draft['status'])->toBe(ArticleDraftStore::STATUS_COMPLETED);
+    });
+
+    it('skips the remaining images and the cover when the time budget runs out', function () {
+        $this->freezeTime();
+        UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+        $paragraphs = str_repeat('<p>Every Laravel starter kit now builds with Vite+, the unified toolchain released in beta.</p>', 6);
+        Http::fake([
+            'https://blog.example/post' => Http::response(
+                "<html><head><title>Post</title></head><body><article><img src=\"/one.png\" alt=\"One\"><img src=\"/two.png\" alt=\"Two\">{$paragraphs}</article></body></html>",
+                200,
+                ['Content-Type' => 'text/html'],
+            ),
+        ]);
+        $this->mock(SourceImageImporter::class, function ($mock) {
+            $mock->shouldReceive('import')->once()->with('https://blog.example/one.png')->andReturnUsing(function (): string {
+                $this->travel(DraftArticleFromUrl::TIME_LIMIT - 20)->seconds();
+
+                return '/storage/post-images/one.webp';
+            });
+        });
+        ArticleFromUrlAgent::fake([fakeDraftResponse([
+            'body_html' => '<p>[[imagen:1]]</p><p>[[imagen:2]]</p><p>Según informa <a href="https://blog.example/post">el blog</a>, los kits usan <code>vp</code>.</p>',
+        ])]);
+        Image::fake()->preventStrayImages();
+
+        [, $draft] = runDraftJob(url: 'https://blog.example/post');
+
+        expect($draft['status'])->toBe(ArticleDraftStore::STATUS_COMPLETED)
+            ->and($draft['fields']['body'])->toContain('/storage/post-images/one.webp')
+            ->and($draft['fields'])->not->toHaveKey('cover_image_path')
+            ->and($draft['warnings'])->toBe([
+                'Una imagen de la fuente se omitió por falta de tiempo.',
+                'No hubo tiempo para generar la imagen de portada. Puedes subir una manualmente.',
+            ]);
+
+        Image::assertNothingGenerated();
+    });
 });
