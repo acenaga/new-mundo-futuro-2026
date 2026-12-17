@@ -12,21 +12,33 @@ class SafeExternalHttpClient
 
     public function get(string $url, string $accept, ?string $requiredHost = null): Response
     {
+        return $this->fetch($url, $accept, $requiredHost)['response'];
+    }
+
+    /**
+     * Download the URL following safe redirects, and report the URL that answered.
+     *
+     * @return array{response: Response, url: string}
+     */
+    public function fetch(string $url, string $accept, ?string $requiredHost = null): array
+    {
         for ($redirects = 0; $redirects <= self::MAX_REDIRECTS; $redirects++) {
-            UrlSafety::assertAllowed($url);
+            $ip = UrlSafety::resolveAllowed($url);
             $parts = parse_url($url);
             $host = (string) $parts['host'];
 
             if ($requiredHost !== null && strcasecmp($host, $requiredHost) !== 0) {
                 throw SourceUnavailableException::unreachable('La página redirigió fuera del sitio oficial.');
             }
-            $ip = UrlSafety::resolve($host)[0] ?? null;
             $options = ['allow_redirects' => false];
 
-            if ($ip !== null && defined('CURLOPT_RESOLVE')) {
-                $port = $parts['port'] ?? (strtolower((string) $parts['scheme']) === 'https' ? 443 : 80);
-                $options['curl'] = [CURLOPT_RESOLVE => ["{$host}:{$port}:{$ip}"]];
+            if (! defined('CURLOPT_RESOLVE')) {
+                throw SourceUnavailableException::unreachable('No se puede fijar la dirección validada sin la extensión cURL.');
             }
+
+            $port = $parts['port'] ?? (strtolower((string) $parts['scheme']) === 'https' ? 443 : 80);
+            $address = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? "[{$ip}]" : $ip;
+            $options['curl'] = [CURLOPT_RESOLVE => ["{$host}:{$port}:{$address}"]];
 
             try {
                 $response = Http::withHeaders([
@@ -38,7 +50,7 @@ class SafeExternalHttpClient
             }
 
             if (! $response->redirect()) {
-                return $response;
+                return ['response' => $response, 'url' => $url];
             }
 
             $location = $response->header('Location');
@@ -47,25 +59,39 @@ class SafeExternalHttpClient
                 throw SourceUnavailableException::unreachable('La redirección no indicó un destino.');
             }
 
-            $url = $this->absoluteUrl($location, $url);
+            $url = self::absoluteUrl($location, $url);
         }
 
         throw SourceUnavailableException::unreachable('La página redirige demasiadas veces.');
     }
 
-    private function absoluteUrl(string $location, string $baseUrl): string
+    /**
+     * Resolve a link or redirect target against the URL of the page that contains it.
+     */
+    public static function absoluteUrl(string $href, string $baseUrl): string
     {
-        if (Str::startsWith($location, ['http://', 'https://'])) {
-            return $location;
+        if (preg_match('#^(https?)://#i', $href, $scheme) === 1) {
+            return strtolower($scheme[1]).substr($href, strlen($scheme[1]));
         }
 
         $base = parse_url($baseUrl);
         $origin = $base['scheme'].'://'.$base['host'].(isset($base['port']) ? ':'.$base['port'] : '');
+        $path = $base['path'] ?? '/';
 
-        if (Str::startsWith($location, '//')) {
-            return $base['scheme'].':'.$location;
+        if (Str::startsWith($href, '//')) {
+            return $base['scheme'].':'.$href;
         }
 
-        return Str::startsWith($location, '/') ? $origin.$location : $origin.'/'.ltrim($location, '/');
+        if (Str::startsWith($href, '/')) {
+            return $origin.$href;
+        }
+
+        if (Str::startsWith($href, '?')) {
+            return $origin.$path.$href;
+        }
+
+        $directory = Str::endsWith($path, '/') ? $path : Str::beforeLast($path, '/').'/';
+
+        return $origin.$directory.$href;
     }
 }
