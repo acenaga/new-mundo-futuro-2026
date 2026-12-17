@@ -37,7 +37,7 @@ class WebArticleExtractor
 
         UrlSafety::assertAllowed($url);
 
-        ['response' => $response, 'url' => $url] = $this->http->fetch($url, 'text/html,application/xhtml+xml');
+        ['response' => $response, 'url' => $url] = $this->http->fetch($url, 'text/html,application/xhtml+xml', maxBytes: self::MAX_BYTES);
 
         if ($response->failed()) {
             throw SourceUnavailableException::unreachable('Código de respuesta: '.$response->status().'.');
@@ -50,10 +50,6 @@ class WebArticleExtractor
         }
 
         $html = $response->body();
-
-        if (strlen($html) > self::MAX_BYTES) {
-            throw SourceUnavailableException::tooLarge();
-        }
 
         if (trim($html) === '' || ! Str::contains(strtolower($html), '<html')) {
             throw SourceUnavailableException::notHtml();

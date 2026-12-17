@@ -1,5 +1,12 @@
 <?php
 
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\PumpStream;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
 /*
 |--------------------------------------------------------------------------
 | Test Case
@@ -11,8 +18,8 @@
 |
 */
 
-pest()->extend(Tests\TestCase::class)
-    ->use(Illuminate\Foundation\Testing\RefreshDatabase::class)
+pest()->extend(TestCase::class)
+    ->use(RefreshDatabase::class)
     ->in('Feature');
 
 /*
@@ -44,4 +51,18 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+/**
+ * A response whose body never ends, counting how many bytes the client pulls from it.
+ */
+function endlessResponse(string $contentType, int &$pulledBytes): PromiseInterface
+{
+    $body = new PumpStream(function (int $length) use (&$pulledBytes): string {
+        $pulledBytes += $length;
+
+        return str_repeat('a', $length);
+    });
+
+    return Create::promiseFor(new Response(200, ['Content-Type' => $contentType], $body));
 }

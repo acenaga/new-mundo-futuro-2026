@@ -34,7 +34,7 @@ class SourceImageImporter
         }
 
         try {
-            $response = $this->http->get($url, 'image/*');
+            $response = $this->http->get($url, 'image/*', maxBytes: self::MAX_BYTES);
         } catch (SourceUnavailableException) {
             return null;
         }
@@ -45,7 +45,7 @@ class SourceImageImporter
 
         $content = $response->body();
 
-        if ($content === '' || strlen($content) > self::MAX_BYTES) {
+        if ($content === '') {
             return null;
         }
 
