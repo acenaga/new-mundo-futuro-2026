@@ -33,7 +33,7 @@ class SourceUnavailableException extends RuntimeException
 
     public static function noReadableContent(): self
     {
-        return new self('No se encontró contenido legible en la página.');
+        return new self('No se encontró contenido legible en la página. Puede requerir iniciar sesión o cargarse solo con JavaScript.');
     }
 
     public static function generationFailed(string $reason = ''): self

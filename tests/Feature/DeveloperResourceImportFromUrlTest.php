@@ -9,7 +9,9 @@ use App\Models\DeveloperResourceCategory;
 use App\Models\User;
 use App\Support\Sources\DeveloperResourceDraft;
 use App\Support\Sources\DeveloperResourceDraftStore;
+use App\Support\Sources\UrlSafety;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
@@ -23,6 +25,10 @@ beforeEach(function () {
         'https://example.com' => Http::response('<html><head><title>Acme Dev</title><link rel="canonical" href="https://example.com"></head><body><h1>Acme Dev</h1><p>Build, test and deploy developer projects.</p><a href="/pricing">Pricing and free plan</a><a href="https://outside.example/pricing">External pricing</a></body></html>', 200, ['Content-Type' => 'text/html']),
         'https://example.com/pricing' => Http::response('<html><head><title>Pricing</title></head><body><h1>Free plan</h1><p>The free tier includes 100 builds each month and does not require a credit card.</p></body></html>', 200, ['Content-Type' => 'text/html']),
     ]);
+});
+
+afterEach(function () {
+    UrlSafety::resolveUsing(null);
 });
 
 function developerResourceAgentResponse(array $overrides = []): array
@@ -134,4 +140,30 @@ test('the Filament action queues one private resource draft after validating its
     expect($key)->not->toBeNull()
         ->and(app(DeveloperResourceDraftStore::class)->get($key)['user_id'])->toBe($user->id);
     Queue::assertPushed(DraftDeveloperResourceFromUrlJob::class, fn (DraftDeveloperResourceFromUrlJob $job): bool => $job->draftKey === $key && $job->url === 'https://example.com');
+});
+
+test('a failed draft logs the stage where it failed and the reason', function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+    Http::fake(['https://missing.example.com' => Http::response('Not found', 404)]);
+    Log::spy();
+    $store = app(DeveloperResourceDraftStore::class);
+    $key = $store->start('https://missing.example.com', 1);
+
+    (new DraftDeveloperResourceFromUrlJob($key, 'https://missing.example.com'))->handle(app(DraftDeveloperResourceFromUrl::class), $store);
+
+    Log::shouldHaveReceived('warning')->once()->with('developer_resource_draft_failed', Mockery::on(fn (array $context): bool => $context['stage'] === 'extracting'
+        && $context['host'] === 'missing.example.com'
+        && str_contains($context['reason'], 'HTTP 404')));
+});
+
+test('it accepts an external url that differs from the canonical url only by a trailing slash', function () {
+    DeveloperResourceFromUrlAgent::fake([developerResourceAgentResponse(['external_url' => 'https://example.com/'])]);
+    DeveloperResourceDraftReviewerAgent::fake([approvedDeveloperResourceReview()]);
+    $store = app(DeveloperResourceDraftStore::class);
+    $key = $store->start('https://example.com', 1);
+
+    (new DraftDeveloperResourceFromUrlJob($key, 'https://example.com'))->handle(app(DraftDeveloperResourceFromUrl::class), $store);
+
+    expect($store->get($key)['status'])->toBe(DeveloperResourceDraftStore::STATUS_COMPLETED)
+        ->and($store->get($key)['fields']['external_url'])->toBe('https://example.com');
 });
