@@ -23,27 +23,35 @@ class DeveloperResourceExtractor
     public function extract(string $url): DeveloperResourceSource
     {
         UrlSafety::assertAllowed($url);
-        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
         $initial = $this->extractPage($url);
-        $links = $this->researchLinks($initial['html'], $initial['url'], $host);
+        $host = strtolower((string) parse_url($initial['final_url'], PHP_URL_HOST));
         $pages = [[
             'url' => $initial['url'],
             'title' => $initial['title'],
             'text' => $initial['text'],
         ]];
 
-        foreach ($links as $link) {
-            $page = $this->extractPage($link, $host);
+        foreach ($this->researchLinks($initial['html'], $initial['final_url'], $host, [$initial['url'], $initial['final_url']]) as $link) {
+            try {
+                $page = $this->extractPage($link, $host);
+            } catch (SourceUnavailableException) {
+                continue;
+            }
+
+            if (in_array($page['url'], array_column($pages, 'url'), true)) {
+                continue;
+            }
+
             $pages[] = ['url' => $page['url'], 'title' => $page['title'], 'text' => $page['text']];
         }
 
         return new DeveloperResourceSource($initial['url'], $initial['title'] ?? '', $pages);
     }
 
-    /** @return array{url: string, title: ?string, text: string, html: string} */
+    /** @return array{url: string, final_url: string, title: ?string, text: string, html: string} */
     private function extractPage(string $url, ?string $requiredHost = null): array
     {
-        $response = $this->http->get($url, 'text/html,application/xhtml+xml', $requiredHost);
+        ['response' => $response, 'url' => $finalUrl] = $this->http->fetch($url, 'text/html,application/xhtml+xml', $requiredHost);
         $this->assertHtml($response);
         $html = $response->body();
 
@@ -52,12 +60,10 @@ class DeveloperResourceExtractor
         }
 
         [$document, $xpath] = $this->document($html);
-        $canonical = $this->canonicalUrl($xpath, $url, $requiredHost ?? strtolower((string) parse_url($url, PHP_URL_HOST)));
-        $text = implode("\n", array_filter([
-            $this->firstMeta($xpath, ['//meta[@name="description"]/@content', '//meta[@property="og:description"]/@content']),
-            $this->visibleText($document),
-            $this->jsonLd($xpath),
-        ]));
+        $canonical = $this->canonicalUrl($xpath, $finalUrl, strtolower((string) parse_url($finalUrl, PHP_URL_HOST)));
+        $description = $this->firstMeta($xpath, ['//meta[@name="description"]/@content', '//meta[@property="og:description"]/@content']);
+        $structuredData = $this->jsonLd($xpath);
+        $text = implode("\n", array_filter([$description, $this->visibleText($document), $structuredData]));
 
         if (Str::length($text) < 80) {
             throw SourceUnavailableException::noReadableContent();
@@ -65,6 +71,7 @@ class DeveloperResourceExtractor
 
         return [
             'url' => $canonical,
+            'final_url' => $finalUrl,
             'title' => $this->firstMeta($xpath, ['//meta[@property="og:title"]/@content', '//title/text()']),
             'text' => Str::limit($text, self::MAX_TEXT_LENGTH, ''),
             'html' => $html,
@@ -120,7 +127,7 @@ class DeveloperResourceExtractor
     private function canonicalUrl(DOMXPath $xpath, string $fallback, string $host): string
     {
         $href = $this->firstMeta($xpath, ['//link[translate(@rel, "CANONICAL", "canonical")="canonical"]/@href']);
-        $candidate = $href === null ? $fallback : $this->absoluteUrl($href, $fallback);
+        $candidate = $href === null ? $fallback : SafeExternalHttpClient::absoluteUrl($href, $fallback);
 
         if (strcasecmp((string) parse_url($candidate, PHP_URL_HOST), $host) !== 0) {
             return $fallback;
@@ -131,8 +138,11 @@ class DeveloperResourceExtractor
         return $candidate;
     }
 
-    /** @return list<string> */
-    private function researchLinks(string $html, string $baseUrl, string $host): array
+    /**
+     * @param  list<string>  $visitedUrls
+     * @return list<string>
+     */
+    private function researchLinks(string $html, string $baseUrl, string $host, array $visitedUrls): array
     {
         [, $xpath] = $this->document($html);
         $links = [];
@@ -144,8 +154,12 @@ class DeveloperResourceExtractor
                 continue;
             }
 
-            $candidate = $this->absoluteUrl($href, $baseUrl);
-            if (strcasecmp((string) parse_url($candidate, PHP_URL_HOST), $host) !== 0 || in_array($candidate, $links, true)) {
+            if ($href === '' || Str::startsWith($href, '#') || $this->hasNonWebScheme($href)) {
+                continue;
+            }
+
+            $candidate = Str::before(SafeExternalHttpClient::absoluteUrl($href, $baseUrl), '#');
+            if (strcasecmp((string) parse_url($candidate, PHP_URL_HOST), $host) !== 0 || in_array($candidate, [...$links, ...$visitedUrls], true)) {
                 continue;
             }
 
@@ -178,19 +192,11 @@ class DeveloperResourceExtractor
         return null;
     }
 
-    private function absoluteUrl(string $href, string $baseUrl): string
+    /**
+     * Whether the link uses a scheme other than HTTP(S), such as mailto: or javascript:.
+     */
+    private function hasNonWebScheme(string $href): bool
     {
-        if (Str::startsWith($href, ['http://', 'https://'])) {
-            return $href;
-        }
-
-        $base = parse_url($baseUrl);
-        $origin = $base['scheme'].'://'.$base['host'].(isset($base['port']) ? ':'.$base['port'] : '');
-
-        if (Str::startsWith($href, '//')) {
-            return $base['scheme'].':'.$href;
-        }
-
-        return Str::startsWith($href, '/') ? $origin.$href : $origin.'/'.ltrim($href, '/');
+        return preg_match('/^[a-z][a-z0-9+.\-]*:/i', $href) === 1 && preg_match('#^https?://#i', $href) !== 1;
     }
 }

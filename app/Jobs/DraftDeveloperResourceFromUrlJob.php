@@ -34,8 +34,9 @@ class DraftDeveloperResourceFromUrlJob implements ShouldBeUnique, ShouldQueue
         try {
             $draft = $draftResource($this->url, fn (string $stage, array $context = []) => $store->advance($this->draftKey, $stage, $context));
         } catch (SourceUnavailableException $exception) {
+            $failedStage = $store->get($this->draftKey)['stage'] ?? 'unknown';
             $store->fail($this->draftKey, $exception->getMessage());
-            Log::warning('developer_resource_draft_failed', ['draft_key' => $this->draftKey, 'stage' => $store->get($this->draftKey)['stage'] ?? 'unknown', 'host' => parse_url($this->url, PHP_URL_HOST), 'exception' => $exception::class]);
+            Log::warning('developer_resource_draft_failed', ['draft_key' => $this->draftKey, 'stage' => $failedStage, 'host' => parse_url($this->url, PHP_URL_HOST), 'exception' => $exception::class, 'reason' => $exception->getMessage()]);
 
             return;
         }

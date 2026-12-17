@@ -92,7 +92,7 @@ class DraftDeveloperResourceFromUrl
         }
 
         $externalUrl = trim((string) ($generated['external_url'] ?? ''));
-        if ($externalUrl !== $source->canonicalUrl || ! in_array($externalUrl, array_column($source->pages, 'url'), true)) {
+        if (rtrim($externalUrl, '/') !== rtrim($source->canonicalUrl, '/')) {
             throw SourceUnavailableException::generationFailed('La URL del recurso no coincide con la fuente oficial.');
         }
 
@@ -115,7 +115,7 @@ class DraftDeveloperResourceFromUrl
         return [
             'name' => trim($generated['name']),
             'slug' => Str::slug($generated['name']),
-            'external_url' => $externalUrl,
+            'external_url' => $source->canonicalUrl,
             'summary' => trim($generated['summary']),
             'why_use_it' => trim($generated['why_use_it']),
             'when_not_to_use_it' => trim($generated['when_not_to_use_it']),
