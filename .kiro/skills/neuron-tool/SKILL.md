@@ -1,9 +1,9 @@
 ---
-name: neuron-tool-creator
-description: Create custom tools, toolkits, and MCP integrations for Neuron AI agents. Use this skill when the user mentions creating tools, building toolkits, extending Tool class, defining tool properties, implementing tool execution, MCP server integration, Model Context Protocol, connecting external tools, or tool guidelines. Also trigger for any task involving ToolProperty, ArrayProperty, ObjectProperty, AbstractToolkit, McpConnector, or StdioTransport/SseHttpTransport/StreamableHttpTransport.
+name: neuron-tool
+description: Create custom tools, toolkits, and MCP integrations for Neuron AI agents. Use this skill when the user mentions creating tools, building toolkits, extending Tool class, defining tool properties, implementing tool execution, MCP server integration, Model Context Protocol, connecting external tools, multimodal tool results, or tool guidelines. Also trigger for any task involving ToolOutput, ToolProperty, ArrayProperty, ObjectProperty, AbstractToolkit, McpConnector, or StdioTransport/SseHttpTransport/StreamableHttpTransport.
 ---
 
-# Neuron AI Tool Creator
+# Neuron AI Tool
 
 This skill helps you create custom tools, toolkits, and MCP integrations for Neuron AI agents.
 
@@ -18,7 +18,7 @@ Every tool has:
 - **Name**: Unique identifier
 - **Description**: Explains what the tool does (critical for LLM)
 - **Properties**: Input parameters with types and descriptions
-- **Callable**: The actual logic to run
+- **`__invoke()`**: The actual logic to run — returns a `ToolOutput` (default), or a plain string/array
 
 ## Creating Custom Tools
 
@@ -28,18 +28,15 @@ The cleanest approach for complex tools:
 
 ```php
 use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolOutput;
 use NeuronAI\Tools\ToolProperty;
 use NeuronAI\Tools\PropertyType;
 
 class WeatherTool extends Tool
 {
-    public function __construct()
-    {
-        parent::__construct(
-            name: 'get_weather',
-            description: 'Get the current weather for a location. Returns temperature, conditions, and humidity.'
-        );
-    }
+    protected string $name = 'get_weather';
+
+    protected ?string $description = 'Get the current weather for a location. Returns temperature, conditions, and humidity.';
 
     protected function properties(): array
     {
@@ -60,12 +57,12 @@ class WeatherTool extends Tool
         ];
     }
 
-    public function __invoke(string $location, ?string $units = 'celsius'): string
+    public function __invoke(string $location, string $units = 'celsius'): ToolOutput
     {
         // Your API call or logic here
         $weatherData = $this->fetchWeather($location, $units);
 
-        return json_encode($weatherData);
+        return ToolOutput::text(json_encode($weatherData));
     }
 
     private function fetchWeather(string $location, string $units): array
@@ -81,48 +78,25 @@ class WeatherTool extends Tool
 }
 ```
 
-### Method 2: Fluent Builder with `setCallable`
+### Method 2: Class with Dependencies
 
-For simpler tools or closures:
-
-```php
-use NeuronAI\Tools\Tool;
-use NeuronAI\Tools\ToolProperty;
-use NeuronAI\Tools\PropertyType;
-
-$weatherTool = Tool::make('get_weather', 'Get weather for a location')
-    ->addProperty(
-        ToolProperty::make(
-            name: 'location',
-            type: PropertyType::STRING,
-            description: 'City name',
-            required: true
-        )
-    )
-    ->setCallable(function (string $location): string {
-        // Your logic here
-        return "Weather in {$location}: Sunny, 22°C";
-    });
-```
-
-### Method 3: Class with Dependencies
-
-For tools that need external dependencies (database, API client):
+For tools that need external dependencies (database, API client), keep the constructor for dependencies and set `name`/`description` as class property defaults:
 
 ```php
 use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolOutput;
 use NeuronAI\Tools\ToolProperty;
 use NeuronAI\Tools\PropertyType;
 use PDO;
 
 class DatabaseQueryTool extends Tool
 {
+    protected string $name = 'query_users';
+
+    protected ?string $description = 'Query user data from the database';
+
     public function __construct(protected PDO $pdo)
     {
-        parent::__construct(
-            name: 'query_users',
-            description: 'Query user data from the database'
-        );
     }
 
     protected function properties(): array
@@ -143,7 +117,7 @@ class DatabaseQueryTool extends Tool
         ];
     }
 
-    public function __invoke(?string $email = null, ?int $limit = 10): array
+    public function __invoke(?string $email = null, int $limit = 10): ToolOutput
     {
         $query = "SELECT * FROM users";
 
@@ -161,7 +135,7 @@ class DatabaseQueryTool extends Tool
         $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
 
         $stmt->execute();
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return ToolOutput::text(json_encode($stmt->fetchAll(PDO::FETCH_ASSOC)));
     }
 }
 ```
@@ -297,7 +271,43 @@ new ArrayProperty(
 
 ### Return Values
 
-Tools must return a string or stringifiable value:
+The default return type is `ToolOutput` — a multimodal result that wraps content blocks (text, images, files, audio, video) sent back to the model:
+
+```php
+use NeuronAI\Tools\ToolOutput;
+
+// Text output (most common)
+public function __invoke(string $query): ToolOutput
+{
+    return ToolOutput::text("Result: {$query}");
+}
+```
+
+Single-block factory shortcuts: `ToolOutput::text(...)`, `::image(...)`, `::file(...)`, `::audio(...)`, `::video(...)` — plus `::error(...)` for conversational failures (see Error Handling below).
+
+For multi-block outputs, pass the content blocks to the constructor:
+
+```php
+use NeuronAI\Chat\Enums\MediaType;
+use NeuronAI\Chat\Enums\SourceType;
+use NeuronAI\Chat\Messages\ContentBlocks\ImageContent;
+use NeuronAI\Chat\Messages\ContentBlocks\TextContent;
+use NeuronAI\Tools\ToolOutput;
+
+public function __invoke(string $symbol): ToolOutput
+{
+    return new ToolOutput([
+        new TextContent("Price chart for {$symbol}"),
+        new ImageContent($base64, SourceType::BASE64, MediaType::PNG),
+    ]);
+}
+```
+
+Use the `MediaType` enum for common MIME types; `mediaType` parameters (content blocks and `ToolOutput` factories alike) also accept a plain string for custom types.
+
+Providers whose API accepts content blocks in tool results map them natively; text-only providers fall back to `ToolOutput::getText()` — the concatenated text blocks (empty when there are none, so include a `TextContent` in outputs meant to work everywhere).
+
+Plain string and array returns are still supported:
 
 ```php
 // String
@@ -311,22 +321,12 @@ public function __invoke(string $query): array
 {
     return ['status' => 'success', 'data' => []];
 }
-
-// Object with __toString
-public function __invoke(): Stringable
-{
-    return new class implements Stringable {
-        public function __toString(): string {
-            return 'result';
-        }
-    };
-}
 ```
 
 ### Accessing Inputs Directly
 
 ```php
-public function __invoke(string $query, ?string $filter = null): string
+public function __invoke(string $query, ?string $filter = null): ToolOutput
 {
     // Access individual input
     $value = $this->getInput('query');
@@ -343,32 +343,39 @@ public function __invoke(string $query, ?string $filter = null): string
 
 ### Error Handling
 
+A failure the model should see and recover from is *returned* as `ToolOutput::error()` — the feedback becomes the tool result, marked as an error for providers with a native flag (Anthropic, Bedrock), and the agent loop continues. An exception that escapes `__invoke()` is treated as a bug: it propagates and aborts the run. Catch your own exceptions at the tool boundary and convert them:
+
 ```php
-public function __invoke(string $url): string
+public function __invoke(string $url): ToolOutput
 {
     try {
         $response = $this->httpClient->get($url);
-        return (string) $response->getBody();
+        return ToolOutput::text((string) $response->getBody());
     } catch (\Exception $e) {
-        // Return error message for the LLM to understand
-        return "Error fetching URL: {$e->getMessage()}";
+        // Conversational failure: the LLM sees this and can recover
+        return ToolOutput::error("Error fetching URL: {$e->getMessage()}");
     }
 }
 ```
 
+For cross-cutting handling of escaped exceptions, the agent-level `toolErrorHandler(fn (Throwable $e, ToolCall $call): string|ToolOutput|null)` can settle a result (string or `ToolOutput`) to continue the loop, or return `null` to decline — the exception then propagates.
+
 ## Tool Visibility
 
-Hidden tools are executable but not shown to the LLM:
+A hidden tool is off the agent: it is not offered to the LLM, and a call naming it fails with `ToolException`. Hiding works the same inside a toolkit:
 
 ```php
-// Visible to LLM (default)
+// Offered to the LLM (default)
 $tool->visible(true);
 
-// Hidden from LLM schema but still callable
+// Neither offered nor callable
 $tool->visible(false);
+
+// A toolkit tool, hidden the same way
+$toolkit->with(DeleteFileTool::class, fn (ToolInterface $tool): ToolInterface => $tool->visible(false));
 ```
 
-Use case: Internal tools called by other tools, not directly by the agent.
+Use case: attaching a tool only under a condition, such as `DeleteFileTool::make()->visible($user->isAdmin())`.
 
 ## Max Runs
 
@@ -377,6 +384,26 @@ Limit how many times a tool can be called in a single session:
 ```php
 $tool->setMaxRuns(5);  // Maximum 5 calls per session
 ```
+
+## Declaring Approval Risk
+
+Human oversight of tool execution is built into the agent: before running a tool it asks the tool whether it needs approval. A tool declares its own risk by overriding the protected `approvalPolicy()` hook. Returning a **string counts as `true` and doubles as the reason** shown to the approver:
+
+```php
+class TransferMoneyTool extends Tool
+{
+    protected function approvalPolicy(): bool|string
+    {
+        return ($this->inputs['amount'] ?? 0) > 100
+            ? 'Transfers above $100 require a human sign-off'
+            : false;
+    }
+}
+```
+
+The default is `false` (no approval). Whoever attaches the tool can override the declaration in both directions with `requireApproval()`, `suppressApproval()`, or `withApprovalPolicy()`. The last configured override wins.
+
+Submit approval decisions with `Agent::submitApprovalDecisions($decisions)->run()` and deferred execution outcomes with `Agent::submitToolResults($results)->run()`; use `events()` for streaming. Both accept maps keyed by tool call ID. Use the **neuron-tool-approval** skill for the rest of the flow: enabling persistence, rendering the approve/deny UI from chat history, and submitting decisions.
 
 ## Creating Toolkits
 
@@ -391,18 +418,16 @@ class CalculatorToolkit extends AbstractToolkit
 {
     public function guidelines(): ?string
     {
-        return "This toolkit allows you to perform mathematical operations.
-        You can use these functions to solve mathematical expressions
-        step by step to calculate the final result.";
+        return "This toolkit performs mathematical calculations with precision and determinism.
+        Pass whole formulas to the evaluate tool instead of computing intermediate steps yourself.";
     }
 
     public function provide(): array
     {
         return [
-            SumTool::make(),
-            SubtractTool::make(),
-            MultiplyTool::make(),
-            DivideTool::make(),
+            EvaluateTool::make(),
+            FactorialTool::make(),
+            MeanTool::make(),
         ];
     }
 }
@@ -445,14 +470,20 @@ use NeuronAI\Agent\Agent;
 
 class MyAgent extends Agent
 {
+    // Dependencies arrive through the constructor, e.g. when the agent is resolved from a container
+    public function __construct(protected PDO $pdo)
+    {
+        parent::__construct();
+    }
+
     protected function tools(): array
     {
         return [
             // Use full toolkit
-            ...CalculatorToolkit::make(),
+            CalculatorToolkit::make(),
 
             // Use toolkit with dependencies
-            ...MySQLToolkit::make($this->pdo),
+            MySQLToolkit::make($this->pdo),
         ];
     }
 }
@@ -464,24 +495,43 @@ Control which tools are exposed:
 
 ```php
 // Exclude specific tools
-...MySQLToolkit::make($pdo)
+MySQLToolkit::make($pdo)
     ->exclude([MySQLWriteTool::class]),
 
 // Include only specific tools
-...MySQLToolkit::make($pdo)
+MySQLToolkit::make($pdo)
     ->only([MySQLSchemaTool::class, MySQLSelectTool::class]),
 
 // Configure tools dynamically
-...MyToolkit::make()
+MyToolkit::make()
     ->with(ExpensiveTool::class, function (Tool $tool): Tool {
         $tool->setMaxRuns(1);  // Limit expensive operations
         return $tool;
     }),
 ```
 
+Tool names must be unique among an agent's tools, or the run fails with a `ToolException` before the first inference. Toolkits can collide: Tavily and Jina both provide `web_search` and `url_reader`. Rename one side, or leave it out:
+
+```php
+JinaToolkit::make($key)
+    ->with(JinaWebSearch::class, fn (ToolInterface $tool): ToolInterface => $tool->setName('jina_web_search'))
+    ->with(JinaUrlReader::class, fn (ToolInterface $tool): ToolInterface => $tool->setName('jina_url_reader')),
+```
+
+### Adding Tools to a Toolkit
+
+`add()` appends tools to the ones a toolkit provides, without subclassing it:
+
+```php
+MySQLToolkit::make($pdo)
+    ->add(new SalesReportTool($pdo), new ExportCsvTool($pdo)),
+```
+
+Added tools follow the provided ones and are covered by the toolkit's guidelines. `only()`, `exclude()` and `with()` apply to them too, so an `only()` list must name an added tool's class to keep it.
+
 ## MCP (Model Context Protocol) Integration
 
-MCP allows connecting to external tool servers.
+MCP allows connecting to external tool servers. Each server tool becomes a regular Neuron tool whose result is a `ToolOutput`: text, image and audio content become content blocks, other content reaches the model as JSON text, and a result the server marks with `isError` is an error output.
 
 ### Local MCP Server (Stdio)
 
@@ -494,6 +544,8 @@ $mcpTools = McpConnector::make([
     'args' => ['-y', '@modelcontextprotocol/server-filesystem', '/path/to/dir'],
 ])->tools();
 ```
+
+`command` is the program to run and `args` holds its arguments. The server starts directly, without a shell, so shell syntax is taken literally and `'command' => 'npx -y server'` fails to start. On Windows, npm shims need their extension: `'command' => 'npx.cmd'`.
 
 ### HTTP MCP Server
 
@@ -546,7 +598,9 @@ $mcpTools = McpConnector::make([
 ])->tools();
 ```
 
-### MCP Tool Filtering
+A stdio server inherits only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` from the application (on Windows, their equivalents such as `USERPROFILE`, `APPDATA` and `SYSTEMROOT`), as the official MCP SDKs do. Pass anything else it needs through `env`: API keys and tokens, `HTTPS_PROXY`, `LANG`.
+
+### MCP Tool Filtering and Configuration
 
 ```php
 // Exclude specific tools
@@ -562,6 +616,16 @@ $mcpTools = McpConnector::make([
     'url' => 'https://mcp.example.com',
 ])
     ->only(['search', 'read', 'write'])
+    ->tools();
+
+// Configure a specific tool by its server-assigned name
+$mcpTools = McpConnector::make([
+    'url' => 'https://mcp.example.com',
+])
+    ->with(
+        name: 'delete_record',
+        callback: fn (Tool $tool): void => $tool->requireApproval()  // Human-in-the-loop on a destructive tool
+    )
     ->tools();
 ```
 
@@ -591,6 +655,8 @@ class MyAgent extends Agent
     }
 }
 ```
+
+A connector keeps one session per process and recovers it: an expired HTTP session or a stdio server that exited is replaced on the next request, and a forked child (`parallelToolCalls()`) opens its own. A long-lived connector, such as a container singleton, is safe to reuse.
 
 ## Best Practices
 
@@ -636,34 +702,36 @@ ToolProperty::make(
 )
 ```
 
+The enum is enforced when inputs are bound: a value outside it never reaches `__invoke()`, and the model receives `Parameter "sort_by" must be one of "date", "relevance", "popularity"; "rating" given.` to correct its call.
+
 ### 4. Return Structured Data
 
 ```php
-public function __invoke(string $query): string
+public function __invoke(string $query): ToolOutput
 {
     $results = $this->search($query);
 
     // Return structured JSON
-    return json_encode([
+    return ToolOutput::text(json_encode([
         'success' => true,
         'query' => $query,
         'count' => count($results),
         'results' => $results,
-    ]);
+    ]));
 }
 ```
 
 ### 5. Handle Errors Gracefully
 
 ```php
-public function __invoke(string $url): string
+public function __invoke(string $url): ToolOutput
 {
     if (!filter_var($url, FILTER_VALIDATE_URL)) {
-        return json_encode([
+        return ToolOutput::text(json_encode([
             'success' => false,
             'error' => 'Invalid URL format',
             'hint' => 'Please provide a valid URL starting with http:// or https://'
-        ]);
+        ]));
     }
 
     // ...
@@ -673,14 +741,14 @@ public function __invoke(string $url): string
 ### 6. Validate Inputs
 
 ```php
-public function __invoke(string $email, int $limit = 10): string
+public function __invoke(string $email, int $limit = 10): ToolOutput
 {
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        return "Invalid email format: {$email}";
+        return ToolOutput::text("Invalid email format: {$email}");
     }
 
     if ($limit < 1 || $limit > 100) {
-        return "Limit must be between 1 and 100, got: {$limit}";
+        return ToolOutput::text("Limit must be between 1 and 100, got: {$limit}");
     }
 
     // ...
@@ -689,13 +757,15 @@ public function __invoke(string $email, int $limit = 10): string
 
 ### 7. Use Type Hints
 
+Declare an optional input's default in the `__invoke()` signature. When the model leaves the input out, or sends `null` where the parameter can't take it, the default applies. Make a parameter nullable only when `null` means something to the tool, because a nullable parameter receives the model's `null` as it is. A required input that is missing, or `null` when the property isn't nullable, goes back to the model as feedback, and `__invoke()` isn't called.
+
 ```php
 // Use specific types in __invoke signature
 public function __invoke(
     string $query,
-    ?int $limit = 10,
+    int $limit = 10,
     bool $includeMetadata = false
-): string {
+): ToolOutput {
     // ...
 }
 ```
@@ -704,15 +774,19 @@ public function __invoke(
 
 | Toolkit | Purpose |
 |---------|---------|
-| `CalculatorToolkit` | Math operations (sum, subtract, multiply, divide, etc.) |
-| `MySQLToolkit` | MySQL database queries |
-| `PostgreSQLToolkit` | PostgreSQL database queries |
-| `FileSystemToolkit` | File operations (read, write, edit, delete, glob) |
+| `CalculatorToolkit` | Math: expression evaluation, exact integer arithmetic, statistics |
+| `MySQLToolkit` | MySQL schema, read-only queries and writes |
+| `PGSQLToolkit` | PostgreSQL schema, read-only queries and writes |
+| `FileSystemToolkit` | File operations (read, write, edit, delete, glob, bash); `make(scope: '/path')` confines the file tools to a directory and anchors bash there |
 | `TavilyToolkit` | Web search and crawling |
 | `JinaToolkit` | URL reading and web search |
-| `SESToolkit` | AWS SES email sending |
+| `SESTool` | AWS SES email sending, a standalone tool. Deprecated: removed in the next major version |
 | `CalendarToolkit` | Date/time operations |
-| `SupadataYouTubeToolkit` | YouTube video metadata and transcripts |
+| `SupadataYouTubeToolkit` | YouTube video metadata and transcripts. Deprecated: removed in the next major version |
+
+`TavilyToolkit`, `JinaToolkit` and `SupadataYouTubeToolkit` take an optional `httpClient` as their last constructor argument and pass it to their tools, so a test can supply a client it controls: `TavilyToolkit::make($key, httpClient: $client)`.
+
+An agent that should only read keeps the schema and select tools: `MySQLToolkit::make($pdo)->only([MySQLSchemaTool::class, MySQLSelectTool::class])`, and the same with the `PGSQL` classes. The select tool runs each query alone in a read-only transaction that it rolls back, so the database refuses any write. It refuses a query that doesn't start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` (on PostgreSQL `SELECT`, `WITH`, `EXPLAIN` or `SHOW`) or that has a `;` before its end, and on MySQL one that contains `OUTFILE`, `DUMPFILE` or `LOAD_FILE`. It throws when the connection is already inside a transaction. It can still read everything the connection's user can read, and call functions that don't write, such as sleeps, file reads for privileged users or ending the user's other sessions. A dedicated connection with a user that can only `SELECT` the tables the agent needs, and a statement timeout, closes those gaps: recommend it to the developer as their decision, and never create database users, change grants or edit connection settings without their approval.
 
 ## CLI Generation
 
@@ -732,6 +806,7 @@ declare(strict_types=1);
 namespace App\Neuron\Tools;
 
 use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolOutput;
 use NeuronAI\Tools\ToolProperty;
 use NeuronAI\Tools\ArrayProperty;
 use NeuronAI\Tools\ObjectProperty;
@@ -740,15 +815,14 @@ use GuzzleHttp\Client;
 
 class GitHubSearchTool extends Tool
 {
+    protected string $name = 'github_search';
+
+    protected ?string $description = 'Search GitHub repositories. Returns repository names, descriptions, stars, and URLs.';
+
     private Client $client;
 
     public function __construct()
     {
-        parent::__construct(
-            name: 'github_search',
-            description: 'Search GitHub repositories. Returns repository names, descriptions, stars, and URLs.'
-        );
-
         $this->client = new Client([
             'base_uri' => 'https://api.github.com',
             'headers' => [
@@ -787,7 +861,7 @@ class GitHubSearchTool extends Tool
         string $query,
         ?string $sort = 'stars',
         ?int $limit = 10
-    ): string {
+    ): ToolOutput {
         $limit = min(max($limit ?? 10, 1), 100);
 
         try {
@@ -811,17 +885,17 @@ class GitHubSearchTool extends Tool
                 ];
             }, $data['items'] ?? []);
 
-            return json_encode([
+            return ToolOutput::text(json_encode([
                 'success' => true,
                 'count' => count($results),
                 'results' => $results,
-            ]);
+            ]));
 
         } catch (\Exception $e) {
-            return json_encode([
+            return ToolOutput::text(json_encode([
                 'success' => false,
                 'error' => $e->getMessage(),
-            ]);
+            ]));
         }
     }
 }
@@ -859,7 +933,8 @@ class WeatherToolTest extends TestCase
 
         $tool->execute();
 
-        $result = json_decode($tool->getResult(), true);
+        // getResult() returns string|ToolOutput; cast to string for the text projection
+        $result = json_decode((string) $tool->getResult(), true);
         $this->assertArrayHasKey('temperature', $result);
         $this->assertEquals('Paris, France', $result['location']);
     }
