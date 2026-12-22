@@ -5,7 +5,7 @@ use Spatie\Permission\Models\Role;
 
 test('it creates the base application roles', function () {
     $this->artisan('access:create-roles')
-        ->expectsOutput('Roles ready: ' . implode(', ', RoleSeeder::DEFAULT_ROLES) . '.')
+        ->expectsOutput('Roles ready: '.implode(', ', RoleSeeder::DEFAULT_ROLES).'.')
         ->assertExitCode(0);
 
     foreach (RoleSeeder::DEFAULT_ROLES as $roleName) {
@@ -22,7 +22,7 @@ test('it is idempotent when roles already exist', function () {
     }
 
     $this->artisan('access:create-roles')
-        ->expectsOutput('Roles ready: ' . implode(', ', RoleSeeder::DEFAULT_ROLES) . '.')
+        ->expectsOutput('Roles ready: '.implode(', ', RoleSeeder::DEFAULT_ROLES).'.')
         ->assertExitCode(0);
 
     expect(Role::query()->count())->toBe(count(RoleSeeder::DEFAULT_ROLES));
