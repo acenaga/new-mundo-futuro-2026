@@ -19,6 +19,7 @@ use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 
 beforeEach(function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
     app(PermissionRegistrar::class)->forgetCachedPermissions();
     DeveloperResourceCategory::factory()->create(['slug' => 'herramientas-ci', 'name' => 'Herramientas/CI']);
     Http::fake([

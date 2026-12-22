@@ -26,6 +26,7 @@ use Spatie\Permission\PermissionRegistrar;
 use function Pest\Laravel\assertDatabaseHas;
 
 beforeEach(function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
     app(PermissionRegistrar::class)->forgetCachedPermissions();
 
     foreach (['ViewAny:Post', 'View:Post', 'Create:Post', 'Update:Post', 'Delete:Post'] as $permission) {
@@ -65,6 +66,10 @@ beforeEach(function () {
         HTML, 200, ['Content-Type' => 'text/html']),
         'https://example.com/down*' => Http::response('', 503),
     ]);
+});
+
+afterEach(function () {
+    UrlSafety::resolveUsing(null);
 });
 
 function testPngBinary(): string
@@ -396,10 +401,6 @@ it('persists the source fields when the article is created', function () {
 });
 
 describe('draft job resilience', function () {
-    afterEach(function () {
-        UrlSafety::resolveUsing(null);
-    });
-
     it('logs the stage where the draft failed, its host and the reason', function () {
         ArticleFromUrlAgent::fake()->preventStrayPrompts();
         Log::spy();

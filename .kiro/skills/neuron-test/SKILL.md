@@ -1,9 +1,9 @@
 ---
-name: neuron-test-engineer
+name: neuron-test
 description: Write tests for Neuron AI agents, RAG systems, workflows, and tools using the built-in testing utilities. Use this skill when the user mentions testing agents, writing unit tests, mocking AI providers, testing tool execution, verifying RAG retrieval, testing workflow behavior, or creating test cases for Neuron AI components. Also trigger for any task involving PHPUnit tests, fake providers, test assertions, or quality assurance in Neuron AI projects.
 ---
 
-# Neuron AI Test Engineer
+# Neuron AI Test
 
 This skill helps you write comprehensive tests for Neuron AI applications using the built-in testing utilities in `NeuronAI\Testing`.
 
@@ -41,6 +41,7 @@ $provider = FakeAIProvider::make(
 **Key Features:**
 - Responses are returned sequentially from queue
 - Supports `chat()`, `stream()`, and `structured()` methods
+- `stream()` derives its chunks from the queued message like a real provider: `ReasoningChunk` for reasoning blocks, `TextChunk` for text, then a `ToolArgumentChunk` sequence with each tool call's JSON inputs
 - Records all requests for assertion
 
 ### 2. FakeVectorStore
@@ -63,6 +64,8 @@ $vectorStore->setSearchResults([
     new Document('Relevant document content')
 ]);
 ```
+
+Preset results are returned as they are, trimmed to the request's `topK`. Documents stored through `addDocument()` and `addDocuments()` must carry an embedding, exactly like a real store: let the RAG or a `FakeEmbeddingsProvider` embed them first.
 
 ### 3. FakeEmbeddingsProvider
 
@@ -112,14 +115,37 @@ use NeuronAI\Testing\FakeMiddleware;
 
 $middleware = FakeMiddleware::make();
 
-// Configure custom handlers
-$middleware->setBeforeHandler(function ($node, $event, $state): void {
+// Configure custom handlers; they receive the arguments of before() / after(),
+// including the segment's resources as the fourth
+$middleware->setBeforeHandler(function ($node, $event, $state, $resources): void {
     $state->set('injected_data', 'value');
 });
 
 // Configure exceptions for testing error handling
 $middleware->setThrowOnBefore(new \Exception('Test exception'));
 ```
+
+### 6. FakeChannel
+
+For testing streaming channels: where a run's output goes when the consumer is not the caller (queue workers, websockets, resumed runs).
+
+```php
+use NeuronAI\Testing\FakeChannel;
+
+$channel = FakeChannel::make();
+
+// Return the same fake from the factory to inspect every segment's delivery
+$agent = Agent::make()
+    ->setStreamAdapter(fn (): VercelAIAdapter => new VercelAIAdapter())
+    ->setChannel(fn (): FakeChannel => $channel);
+
+// Simulate a broken transport: the framework reports the error and keeps the run alive
+$channel->setThrowOnSend(new \RuntimeException('transport down'));
+```
+
+**Key Features:**
+- Records every `ProtocolEvent` delivered through `send()` and the segment lifecycle (`suspended`, `completed`, `failed`) as `ChannelRecord`s
+- `getSent()` returns the protocol events in stream order; `getSuspensions()`, `getCompletions()`, `getFailures()` the lifecycle records
 
 ## Test Patterns by Component
 
@@ -140,7 +166,7 @@ class MyAgentTest extends TestCase
             new AssistantMessage('Expected response')
         );
 
-        $agent = Agent::make();
+        $agent = Agent::make()->setThreadId('test-thread');
         $agent->setAiProvider($provider);
 
         $message = $agent->chat(new UserMessage('Hello'))->getMessage();
@@ -153,7 +179,7 @@ class MyAgentTest extends TestCase
     {
         $provider = new FakeAIProvider(new AssistantMessage('OK'));
 
-        $agent = Agent::make();
+        $agent = Agent::make()->setThreadId('test-thread');
         $agent->setAiProvider($provider);
         $agent->setInstructions('Always respond in French.');
 
@@ -168,28 +194,42 @@ class MyAgentTest extends TestCase
 
 ```php
 use NeuronAI\Tools\Tool;
+use NeuronAI\Tools\ToolCall;
 use NeuronAI\Tools\ToolProperty;
 use NeuronAI\Tools\PropertyType;
 use NeuronAI\Chat\Messages\ToolCallMessage;
 
+class SearchTool extends Tool
+{
+    protected string $name = 'search';
+
+    protected ?string $description = 'Search the web';
+
+    protected function properties(): array
+    {
+        return [new ToolProperty('query', PropertyType::STRING, 'Search query', true)];
+    }
+
+    public function __invoke(string $query): string
+    {
+        return "Results for: {$query}";
+    }
+}
+
 public function test_agent_executes_tool_and_returns_result(): void
 {
-    $searchTool = Tool::make('search', 'Search the web')
-        ->addProperty(new ToolProperty('query', PropertyType::STRING, 'Search query', true))
-        ->setCallable(fn (string $query): string => "Results for: {$query}");
-
-    // First response: model calls the tool
-    // Second response: model uses tool result to answer
+    // First response: the model calls the tool (a ToolCall record: name, call id, inputs)
+    // Second response: the model uses the tool result to answer
     $provider = new FakeAIProvider(
         new ToolCallMessage(null, [
-            (clone $searchTool)->setCallId('call_1')->setInputs(['query' => 'PHP frameworks']),
+            ToolCall::make('search', 'call_1', ['query' => 'PHP frameworks']),
         ]),
         new AssistantMessage('Based on my search, here are the top PHP frameworks...')
     );
 
-    $agent = Agent::make();
+    $agent = Agent::make()->setThreadId('test-thread');
     $agent->setAiProvider($provider);
-    $agent->addTool($searchTool);
+    $agent->addTool(new SearchTool());
 
     $message = $agent->chat(new UserMessage('What are the best PHP frameworks?'))->getMessage();
 
@@ -209,13 +249,13 @@ public function test_agent_streams_response(): void
     $provider = new FakeAIProvider(new AssistantMessage('Hello world'));
     $provider->setStreamChunkSize(5); // Control chunk size for predictable tests
 
-    $agent = Agent::make();
+    $agent = Agent::make()->setThreadId('test-thread');
     $agent->setAiProvider($provider);
 
-    $handler = $agent->stream(new UserMessage('Hi'));
+    $stream = $agent->stream(new UserMessage('Hi'));
 
     $chunks = [];
-    foreach ($handler->events() as $event) {
+    foreach ($stream as $event) {
         if ($event instanceof TextChunk) {
             $chunks[] = $event->content;
         }
@@ -223,10 +263,12 @@ public function test_agent_streams_response(): void
 
     $this->assertSame(['Hello', ' worl', 'd'], $chunks);
 
-    $state = $handler->run();
+    $state = $stream->getReturn();
     $this->assertSame('Hello world', $state->getMessage()->getContent());
 }
 ```
+
+A queued message with reasoning content blocks streams `ReasoningChunk`s first, and a queued `ToolCallMessage` streams a `ToolArgumentChunk` sequence for each call, so stream adapters attached to the agent produce the same protocol events they would with a real provider.
 
 ### Testing Structured Output
 
@@ -239,7 +281,7 @@ public function test_agent_extracts_structured_data(): void
         new AssistantMessage('{"name": "Alice", "age": 30}')
     );
 
-    $agent = Agent::make();
+    $agent = Agent::make()->setThreadId('test-thread');
     $agent->setAiProvider($provider);
 
     class Person
@@ -285,7 +327,7 @@ class MyRAGTest extends TestCase
             new Document('France is a country in Europe. Its capital is Paris.'),
         ]);
 
-        $rag = RAG::make();
+        $rag = RAG::make()->setThreadId('test-thread');
         $rag->setAiProvider($provider);
         $rag->setEmbeddingsProvider(new FakeEmbeddingsProvider());
         $rag->setVectorStore($vectorStore);
@@ -333,14 +375,14 @@ class MyWorkflowTest extends TestCase
 {
     public function test_workflow_executes_nodes_in_sequence(): void
     {
-        $workflow = Workflow::make()
+        $workflow = Workflow::make(workflowId: 'test-workflow')
             ->addNodes([
                 new FirstNode(),
                 new SecondNode(),
                 new ThirdNode(),
             ]);
 
-        $finalState = $workflow->init()->run();
+        $finalState = $workflow->run();
 
         $this->assertTrue($finalState->get('first_executed'));
         $this->assertTrue($finalState->get('second_executed'));
@@ -350,12 +392,13 @@ class MyWorkflowTest extends TestCase
     public function test_workflow_with_initial_state(): void
     {
         $workflow = Workflow::make(
+            workflowId: 'test-workflow',
             state: new WorkflowState(['input' => 'test_value'])
         )->addNodes([
             new ProcessNode(),
         ]);
 
-        $finalState = $workflow->init()->run();
+        $finalState = $workflow->run();
 
         $this->assertEquals('test_value', $finalState->get('original_input'));
     }
@@ -373,10 +416,9 @@ class MyMiddlewareTest extends TestCase
     {
         $middleware = FakeMiddleware::make();
 
-        Workflow::make()
+        Workflow::make(workflowId: 'test-workflow')
             ->addGlobalMiddleware($middleware)
             ->addNodes([new NodeOne(), new NodeTwo(), new NodeThree()])
-            ->init()
             ->run();
 
         // 3 nodes = 3 before + 3 after calls
@@ -389,10 +431,9 @@ class MyMiddlewareTest extends TestCase
     {
         $middleware = FakeMiddleware::make();
 
-        Workflow::make()
+        Workflow::make(workflowId: 'test-workflow')
             ->addMiddleware(NodeTwo::class, $middleware)
             ->addNodes([new NodeOne(), new NodeTwo(), new NodeThree()])
-            ->init()
             ->run();
 
         $middleware->assertBeforeCalledTimes(1);
@@ -406,10 +447,9 @@ class MyMiddlewareTest extends TestCase
                 $state->set('injected_by_middleware', true);
             });
 
-        $finalState = Workflow::make()
+        $finalState = Workflow::make(workflowId: 'test-workflow')
             ->addMiddleware(NodeOne::class, $middleware)
             ->addNodes([new NodeOne(), new NodeTwo()])
-            ->init()
             ->run();
 
         $this->assertTrue($finalState->get('injected_by_middleware'));
@@ -420,37 +460,31 @@ class MyMiddlewareTest extends TestCase
 ### Testing Workflow Interruption
 
 ```php
-use NeuronAI\Workflow\Interrupt\WorkflowInterrupt;
+use NeuronAI\Workflow\Executor\ExecutionRequest;
 use NeuronAI\Workflow\Persistence\InMemoryPersistence;
 
 class MyInterruptTest extends TestCase
 {
     public function test_workflow_interrupts_and_resumes(): void
     {
-        $workflow = Workflow::make(
-            persistence: new InMemoryPersistence(),
-            resumeToken: 'test-workflow'
-        )->addNodes([
-            new NodeOne(),
-            new InterruptableNode(),
-            new NodeThree(),
-        ]);
+        $workflow = Workflow::make(workflowId: 'test-workflow')
+            ->setPersistence(new InMemoryPersistence())
+            ->addNodes([
+                new NodeOne(),
+                new InterruptableNode(),
+                new NodeThree(),
+            ]);
 
-        // First run should interrupt
-        $interrupt = null;
-        try {
-            $workflow->init()->run();
-            $this->fail('Expected WorkflowInterrupt exception');
-        } catch (WorkflowInterrupt $e) {
-            $interrupt = $e;
-        }
+        // The first run stops at the interruption and returns the suspended state
+        $state = $workflow->run();
 
-        $this->assertNotNull($interrupt);
-        $this->assertEquals('human input needed', $interrupt->getRequest()->getMessage());
+        $this->assertTrue($state->isInterrupted());
+        $this->assertSame('human input needed', $state->getInterruptRequest()->getMessage());
 
-        // Resume with human feedback
-        $finalState = $workflow->init($interrupt->getRequest())->run();
+        // Resume with the human answer
+        $finalState = $workflow->run(ExecutionRequest::resume(['approved' => true]));
 
+        $this->assertFalse($finalState->isInterrupted());
         $this->assertTrue($finalState->get('interruptable_node_executed'));
     }
 }
@@ -508,6 +542,55 @@ class McpIntegrationTest extends TestCase
 }
 ```
 
+## Testing Agents Built by Application Code
+
+The patterns above hold the Agent in the test. When a controller, job or evaluator builds the Agent, a test reaches it only through the application's container: the fake replaces a binding, so the Agent must take its provider from that binding. Laravel is shown; in Symfony, where the agent is a shared service, see the **neuron-symfony-integration** skill ("Testing").
+
+```php
+class SupportAgent extends Agent
+{
+    public function __construct(protected AIProviderInterface $llm)
+    {
+        parent::__construct();
+    }
+
+    protected function provider(): AIProviderInterface
+    {
+        return $this->llm;
+    }
+}
+
+// Application code resolves the agent through the container
+$agent = app(SupportAgent::class)->for($threadId);
+
+// The test binds one fake instance, drives the application, and asserts on that instance
+$fake = new FakeAIProvider(new AssistantMessage('Hello!'));
+$this->app->instance(AIProviderInterface::class, $fake);
+
+$this->postJson('/support', ['message' => 'Hi'])->assertOk();
+
+$fake->assertCallCount(1);
+```
+
+- An agent built with `SupportAgent::make()` never consults the container, so the test calls the real provider. Build agents through the container wherever tests must reach them.
+- An agent whose `provider()` hook builds its own provider is faked through the container too: call `setAiProvider($fake)` on the agent the container builds and bind that instance. The setter wins over the hook and reaches every `for()` copy (the **neuron-laravel-integration** skill, "Testing").
+- A fake keeps its queued responses and recorded calls on the instance, with no global state. Bind a single instance per test and assert on that object: a binding that builds a new fake on every resolution leaves the test asserting on an instance the application never used.
+- Jobs reach the same binding when the test queue runs them in-process (`sync`); a separate worker process has its own container.
+- To fake at the HTTP level, give the component a client the test controls. Providers, embeddings providers, vector stores, rerankers, MCP transports and the HTTP toolkits accept an `HttpClientInterface`. A framework's own HTTP fake, such as Laravel's `Http::fake()`, only sees requests sent through the framework's client.
+
+```php
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
+use NeuronAI\HttpClient\Guzzle\GuzzleHttpClient;
+
+$client = new GuzzleHttpClient(handler: HandlerStack::create(new MockHandler([
+    new Response(200, [], json_encode(['answer' => 'Answer', 'results' => []])),
+])));
+
+$toolkit = TavilyToolkit::make('test-key', httpClient: $client);
+```
+
 ## Assertion Reference
 
 ### FakeAIProvider Assertions
@@ -551,6 +634,10 @@ $vectorStore->assertHasDocumentWithContent('Expected content');
 
 // Verify store is empty
 $vectorStore->assertNothingStored();
+
+// Verify the filters used by a search or a delete
+$vectorStore->assertSearchedWithFilters(Filter::eq('tenant', 'acme'));
+$vectorStore->assertDeletedWithFilters(Filter::eq('sourceName', 'old.txt'));
 ```
 
 ### FakeEmbeddingsProvider Assertions
@@ -601,7 +688,6 @@ $transport->assertNothingReceived();
 
 // Verify specific MCP methods
 $transport->assertMethodSent('initialize', 1);
-$transport->assertMethodReceived('initialize', 1);
 
 // Convenience assertions for common MCP patterns
 $transport->assertInitialized();          // initialize + notifications/initialized
@@ -615,6 +701,19 @@ $transport->assertSent(function (array $data): bool {
 });
 ```
 
+### FakeChannel Assertions
+
+```php
+// Custom assertion on the delivered protocol events
+$channel->assertSent(fn (ProtocolEvent $event): bool => $event->type === 'text-delta');
+$channel->assertNothingSent();
+
+// Verify how the run segment ended
+$channel->assertSuspended();
+$channel->assertCompleted();
+$channel->assertFailed();
+```
+
 ## Testing Multiple Turns
 
 ```php
@@ -625,7 +724,7 @@ public function test_conversation_remembers_context(): void
         new AssistantMessage('The capital of France is Paris.'),
     );
 
-    $agent = Agent::make();
+    $agent = Agent::make()->setThreadId('test-thread');
     $agent->setAiProvider($provider);
 
     $first = $agent->chat(new UserMessage('Hello'))->getMessage();
@@ -645,7 +744,7 @@ public function test_conversation_remembers_context(): void
 foreach ($provider->getRecorded() as $record) {
     $record->method;          // 'chat', 'stream', or 'structured'
     $record->messages;        // Message[] passed to provider
-    $record->systemPrompt;    // ?string system prompt
+    $record->systemPrompt;    // ?SystemMessage system prompt
     $record->tools;           // ToolInterface[] configured tools
     $record->structuredClass; // ?string output class (structured only)
     $record->structuredSchema;// array schema (structured only)
@@ -659,7 +758,30 @@ foreach ($middleware->getRecorded() as $record) {
     $record->method;  // 'before' or 'after'
     $record->node;    // NodeInterface being executed
     $record->event;   // Event passed/returned
-    $record->state;   // WorkflowState at call time
+    $record->state;   // the live WorkflowState object, not a snapshot
+}
+```
+
+### VectorStoreRecord Properties
+
+```php
+foreach ($vectorStore->getRecorded() as $record) {
+    $record->method;    // 'addDocument', 'addDocuments', 'delete' or 'search'
+    $record->documents; // Document[] stored (add methods only)
+    $record->filters;   // ?FilterExpression (delete only)
+    $record->request;   // ?SearchRequest (search only)
+}
+```
+
+### ChannelRecord Properties
+
+```php
+foreach ($channel->getRecorded() as $record) {
+    $record->method;     // 'send', 'suspended', 'completed' or 'failed'
+    $record->event;      // ?ProtocolEvent (send only)
+    $record->state;      // ?WorkflowState (suspended and completed)
+    $record->workflowId; // ?string (completed and failed)
+    $record->exception;  // ?Throwable (failed only)
 }
 ```
 
@@ -722,10 +844,8 @@ $provider->chat(new UserMessage('Hi'));
 ### Hidden Tools Not Sent to Provider
 
 ```php
-// Hidden tools are executable but not sent to AI
-$hiddenTool = Tool::make('secret', 'Secret tool')
-    ->setCallable(fn ($input) => "Result: {$input}")
-    ->visible(false);
+// Hidden tools are neither sent to the AI nor callable
+$agent->addTool((new SecretTool())->visible(false));
 
 // This will NOT include 'secret' in tools configured
 $provider->assertToolsConfigured(['search']); // Only visible tools

@@ -29,7 +29,7 @@ class CreateRolesCommand extends Command
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-        $this->info('Roles ready: ' . implode(', ', RoleSeeder::DEFAULT_ROLES) . '.');
+        $this->info('Roles ready: '.implode(', ', RoleSeeder::DEFAULT_ROLES).'.');
 
         return self::SUCCESS;
     }
