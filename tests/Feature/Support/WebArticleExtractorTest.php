@@ -5,6 +5,14 @@ use App\Support\Sources\UrlSafety;
 use App\Support\Sources\WebArticleExtractor;
 use Illuminate\Support\Facades\Http;
 
+beforeEach(function () {
+    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
+});
+
+afterEach(function () {
+    UrlSafety::resolveUsing(null);
+});
+
 function sampleArticleHtml(string $wrapper = 'article'): string
 {
     $paragraphs = str_repeat('<p>Vite+ is a single CLI called vp that wraps Vite, Rolldown and Vitest into one toolchain.</p>', 6);
@@ -191,12 +199,7 @@ function articleWithBody(string $images, string $head = ''): string
 
 describe('urls after redirects and relative images', function () {
     beforeEach(function () {
-        UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
         Http::preventStrayRequests();
-    });
-
-    afterEach(function () {
-        UrlSafety::resolveUsing(null);
     });
 
     it('uses the url that answered after redirects as source and image base', function () {
@@ -259,7 +262,6 @@ describe('urls after redirects and relative images', function () {
 });
 
 it('rejects an article page larger than the limit without reading all of it', function () {
-    UrlSafety::resolveUsing(fn (string $host): array => ['93.184.216.34']);
     $pulledBytes = 0;
     Http::preventStrayRequests();
     Http::fake(['https://blog.example/huge' => fn () => endlessResponse('text/html', $pulledBytes)]);
@@ -267,6 +269,4 @@ it('rejects an article page larger than the limit without reading all of it', fu
     expect(fn () => (new WebArticleExtractor)->extract('https://blog.example/huge'))
         ->toThrow(SourceUnavailableException::class, 'demasiado grande');
     expect($pulledBytes)->toBeLessThan(WebArticleExtractor::MAX_BYTES + 65_536);
-
-    UrlSafety::resolveUsing(null);
 });
